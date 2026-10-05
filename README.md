@@ -1,2 +1,3 @@
-# cp-bt-editor
-Native CircuitPython Bluetooth editor.
+# PyScribBLE
+
+A mobile Bluetooth CircuitPython editor.
