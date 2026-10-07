@@ -2,13 +2,14 @@
 
 **Date:** 2026-10-04
 **Status:** Approved in conversation. This document is the written record for review.
+**Revised:** 2026-10-07, to adopt toga-code-editor for the editor.
 **Repository:** https://github.com/kattni/pyscribble
 
 ## 1. Purpose
 
 PyScribBLE is a mobile Bluetooth CircuitPython editor. It connects to a CircuitPython board over Bluetooth Low Energy (BLE), shows the Python files on the board, and lets the user edit and save them. It replaces the Bluetooth path of code.circuitpython.org for people who prefer a native app to a browser, and it must be simple enough for a beginner in a classroom.
 
-The app is built with BeeWare: Toga for the interface and Briefcase for packaging. macOS is the development and testing platform; Android and iOS are the targets. Windows and Linux are out of scope for this version.
+The app is built with BeeWare: Toga for the interface, Briefcase for packaging, and the toga-code-editor widget for editing. macOS is the development and testing platform; Android and iOS are the targets. Windows and Linux are out of scope for this version.
 
 **Success for version 1:** a beginner opens the app, connects to their board, opens code.py, changes it, saves it, and the board runs the new code.
 
@@ -20,7 +21,7 @@ The app is built with BeeWare: Toga for the interface and Briefcase for packagin
 
 - Find a board, connect to it, and guide the user through pairing.
 - List the Python files at the top level of the drive, plus settings.toml.
-- Open one file at a time, edit it, save it to the board, and reload it from the board.
+- Open one file at a time, edit it with syntax highlighting and line numbers, save it to the board, and reload it from the board.
 - Save automatically after a long idle period with unsaved changes.
 - Remember the last board and reconnect to it on launch.
 - Keep unsaved work when the connection drops.
@@ -29,7 +30,6 @@ The app is built with BeeWare: Toga for the interface and Briefcase for packagin
 
 - Creating, renaming, deleting, uploading, or downloading files.
 - Browsing folders, including /lib, and managing libraries.
-- Syntax highlighting and line numbers.
 - Windows and Linux.
 
 ### Stretch goal
@@ -59,6 +59,8 @@ The board sends each reply as a sequence of MTU-sized notifications, so the clie
 
 **Toga** ([dialogs](https://toga.beeware.org/en/stable/reference/api/application/dialogs/)) has no file dialogs on iOS or Android, and `App.paths` resolves inside the app sandbox. This shaped the scope. `DetailedList` is available on macOS, iOS, and Android. `QuestionDialog` and `ConfirmDialog` offer two buttons.
 
+**toga-code-editor** ([repo](https://github.com/kattni/toga-code-editor)). `CodeEditor` subclasses `toga.MultilineTextInput` and adds Pygments highlighting, a line-number gutter, and the properties `language`, `show_line_numbers`, and `theme`. It ships backends for Cocoa, iOS, Android, and the dummy backend through `togax_code_editor` entry points, and requires `toga-core >= 0.5.7` and `pygments >= 2.19`. `language_for_filename` returns `python` for .py files and `toml` for settings.toml. Programmatic `value` assignment re-highlights at once; typing re-lexes the whole buffer after a 150 ms pause. On Android, programmatic assignment also fires `on_change`. The package is at version 0.1.0.dev0 and is not on PyPI yet.
+
 **Briefcase** ([macOS](https://briefcase.beeware.org/en/stable/reference/platforms/macOS/), [iOS](https://briefcase.beeware.org/en/stable/reference/platforms/iOS/xcode/), [Android](https://briefcase.beeware.org/en/stable/reference/platforms/android/gradle/)). The cross-platform `permission.bluetooth` setting adds `NSBluetoothAlwaysUsageDescription` and the `com.apple.security.device.bluetooth` entitlement on macOS, `NSBluetoothAlwaysUsageDescription` on iOS, and `BLUETOOTH_SCAN` plus `BLUETOOTH_CONNECT` on Android, with the legacy permissions for older SDKs. `info."Key"` adds Info.plist keys. A physical iOS device is deployed from Xcode after `briefcase open iOS`; a free Apple ID suffices, with a profile that expires after seven days.
 
 **Simulators have no Bluetooth.** Neither the iOS Simulator nor the Android emulator can reach a board. Mobile testing uses real devices from the first build.
@@ -84,8 +86,7 @@ src/pyscribble/
   ui/
     connect.py          Connect screen.
     files.py            Files screen.
-    editor.py           Editor screen.
-    editor_widget.py    Editor interface and the MultilineTextInput implementation.
+    editor.py           Editor screen, built on CodeEditor.
   protocol/
     filetransfer.py     Sans-I/O codec: packet dataclasses with pack() and
                         unpack(), and the stream parser.
@@ -236,24 +237,13 @@ One window. The app swaps one of three screens into the window's content. Each s
 ### Editor
 
 - Top bar: Back, file name with a dirty marker, Reload, Save. Save is disabled when the document is clean or a save is in flight.
-- Body: the Editor widget, monospace, filling the space.
+- Body: a `CodeEditor` filling the space, with `language` set from `language_for_filename` when a file opens, line numbers on, and the default theme. The widget defaults to a monospace font.
 - Status line at the bottom: "Saving…", "Saved", "Unsaved changes", "Disconnected, changes kept", or an error sentence.
 - On macOS, Save and Reload are also `toga.Command`s with the standard shortcuts, calling the same session methods.
 
 ### Editor widget
 
-```python
-class Editor(Protocol):
-    @property
-    def widget(self) -> toga.Widget: ...
-    @property
-    def text(self) -> str: ...
-    @text.setter
-    def text(self, value: str) -> None: ...
-    on_change: Callable[[], None]
-```
-
-`TextInputEditor` wraps a `MultilineTextInput`. The screen, the save logic, and the timer use only these members. A WebView-based editor or a native code widget can replace it later without touching them. Tests use a `FakeEditor` backed by a string.
+`CodeEditor` from toga-code-editor is used directly, with no wrapper. It is a `MultilineTextInput`, so the screen writes `value` when a file opens or reloads, reads it when saving, and listens to `on_change`. The handler pushes the new text into the document. Dirty is `text != board_text`, a comparison rather than a flag, so an `on_change` fired by programmatic assignment, which Android does, changes nothing.
 
 ### Prompts
 
@@ -294,7 +284,7 @@ Four tiers run with no hardware and no display. A fifth, opt-in tier needs a boa
 
 **Session tests** cover the state machine, file filtering and order, dirty tracking, save snapshots, reconnect keeping the document, the remembered-board file, and the idle timer with an injected clock.
 
-**Screen tests** run on Toga's dummy backend (`TOGA_BACKEND=toga_dummy`) with the fake board and check screen transitions, enabled states, status text, and prompt flow.
+**Screen tests** run on Toga's dummy backend (`TOGA_BACKEND=toga_dummy`) with the fake board. toga-code-editor provides its own dummy backend, whose `simulate_change()` stands in for typing. The tests check screen transitions, enabled states, status text, dirty tracking through the editor, and prompt flow.
 
 ### Hardware tests
 
@@ -340,7 +330,9 @@ A GitHub Actions workflow on a macOS runner with Python 3.14 runs `ruff check`, 
 | Python | 3.14 or newer |
 | License | BSD 3-Clause |
 
-**Dependencies.** The app requires `toga` and `rubicon-objc`; Briefcase adds the platform backends. Development requires `pytest`, `pytest-asyncio`, `toga-dummy`, and `ruff`. `bleak` sits in a `probe` extra for the throwaway tool only. Exact versions are pinned at scaffold time.
+**Dependencies.** The app requires `toga` 0.5.7 or newer, `rubicon-objc`, and `toga-code-editor`, which brings `pygments`; Briefcase adds the platform backends. Development requires `pytest`, `pytest-asyncio`, `toga-dummy`, and `ruff`. `bleak` sits in a `probe` extra for the throwaway tool only. Exact versions are pinned at scaffold time.
+
+**Installing toga-code-editor before its PyPI release.** macOS and iOS pin a commit with a direct reference, `toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@COMMIT`, in their `requires`. Android installs a wheel built in the widget repository with `uv build --wheel`, as the widget's own example app does. Once the package is on PyPI, all three platforms use the plain requirement.
 
 **pyproject essentials.**
 
@@ -369,8 +361,9 @@ A GitHub Actions workflow on a macOS runner with Python 3.14 runs `ruff check`, 
 |---|---|
 | The connection may not survive the board's auto-reload | Hardware test 8 answers it early; the session's quiet reconnect covers it either way |
 | Android scan and GATT callbacks are abstract Java classes, which Chaquopy cannot subclass at runtime | A short spike at step 7 chooses between Chaquopy's static proxy generator and a Java shim added through `build_gradle_extra_content` |
-| `MultilineTextInput` behavior with larger files or frequent change events on a phone | The Editor interface isolates the widget; swap it if needed |
-| The iOS keyboard may cover the editor | Check on the device at step 6 and adjust the layout then |
+| toga-code-editor is alpha and subclasses Toga backend internals, pinned to Toga 0.5.7 | Both packages are Kattni's; pin matching versions and raise them together |
+| Re-highlighting re-lexes the whole buffer after each pause in typing | code.py is at most a few hundred lines; acceptable on a phone |
+| The iOS keyboard may cover the editor | The widget handles the Android soft keyboard itself; iOS is checked on the device at step 6 and the layout adjusted then |
 | BLE throughput is a few kilobytes per second | code.py is small; the status line shows "Saving…"; no progress bar in version 1 |
 
 ## 14. Decisions
@@ -381,5 +374,5 @@ A GitHub Actions workflow on a macOS runner with Python 3.14 runs `ruff check`, 
 - Delete included in the codec for test cleanup only.
 - Idle auto-save at sixty seconds, as one named constant.
 - Two-button prompts, because Toga offers no three-button dialog on mobile.
-- Plain text editing behind an Editor interface; highlighting deferred.
+- toga-code-editor for the editor, used directly without a wrapper, since it is the editor the wrapper existed to allow.
 - Python 3.14.
