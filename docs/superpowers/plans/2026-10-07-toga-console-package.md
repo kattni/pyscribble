@@ -1584,6 +1584,42 @@ async def test_clear_during_streaming_keeps_later_output(app):
     assert console._impl.shadow == "new\n"
 
 
+async def test_regular_file_source_ends_at_the_current_end(app, tmp_path):
+    # A selector cannot see the end of a regular file, so one is read in a task.
+    log = tmp_path / "log.txt"
+    log.write_bytes(b"line 1\nline 2\n")
+    console = Console()
+    with log.open("rb", buffering=0) as reader:
+        attachment = console.attach(reader)
+        await asyncio.wait_for(attachment.wait(), 2)
+    console.flush()
+    assert console.value == "line 1\nline 2\n"
+    assert attachment.done and attachment.error is None
+
+    # An empty file ends at once and adds nothing.
+    shown = console.value
+    empty = tmp_path / "empty.txt"
+    empty.write_bytes(b"")
+    with empty.open("rb", buffering=0) as reader:
+        attachment = console.attach(reader)
+        await asyncio.wait_for(attachment.wait(), 2)
+    console.flush()
+    assert console.value == shown
+    assert attachment.done and attachment.error is None
+
+
+async def test_a_failing_sink_ends_a_descriptor_attachment(app):
+    console = Console(errors="strict")
+    read_end, write_end = os.pipe()
+    attachment = console.attach(read_end)
+    os.write(write_end, b"\xff")
+    with pytest.raises(UnicodeDecodeError):
+        await asyncio.wait_for(attachment.wait(), 2)
+    assert asyncio.get_running_loop().remove_reader(read_end) is False
+    os.close(write_end)
+    os.close(read_end)
+
+
 async def test_attach_rejects_other_sources(app):
     # Async so a loop is running: the type check is what fails, not the loop check.
     with pytest.raises(TypeError, match="StreamReader"):
@@ -1614,6 +1650,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 from collections.abc import Callable
 
 READ_CHUNK = 4096
@@ -1662,8 +1699,9 @@ def start_pump(source, sink: Sink, stream: str) -> Attachment:
     """Start reading ``source`` into ``sink`` on the running loop.
 
     ``source`` is an :class:`asyncio.StreamReader`, an async iterable of bytes or
-    text, an object with ``fileno()``, or a file descriptor. Anything else raises
-    ``TypeError``. Needs a running event loop.
+    text, an object with ``fileno()``, or a file descriptor. A regular file is read
+    to its current end; it is not followed. Anything else raises ``TypeError``.
+    Needs a running event loop.
     """
     loop = asyncio.get_running_loop()
     attachment = Attachment(stream)
@@ -1673,7 +1711,12 @@ def start_pump(source, sink: Sink, stream: str) -> Attachment:
         pump = _pump_async_iterable
     elif isinstance(source, int) or hasattr(source, "fileno"):
         fd = source if isinstance(source, int) else source.fileno()
-        _pump_fd(loop, fd, sink, attachment)
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            # A selector cannot see the end of a regular file: kqueue stops reporting
+            # it readable there, and epoll refuses it. Read it to its end in a task.
+            attachment._task = loop.create_task(_run(_pump_file, fd, sink, attachment))
+        else:
+            _pump_fd(loop, fd, sink, attachment)
         return attachment
     else:
         raise TypeError(
@@ -1711,6 +1754,15 @@ async def _pump_async_iterable(source, sink: Sink) -> None:
         sink(chunk)
 
 
+async def _pump_file(fd: int, sink: Sink) -> None:
+    while True:
+        chunk = os.read(fd, READ_CHUNK)
+        if not chunk:
+            return
+        sink(chunk)
+        await asyncio.sleep(0)  # let the loop run between the chunks of a large file
+
+
 def _pump_fd(loop, fd: int, sink: Sink, attachment: Attachment) -> None:
     os.set_blocking(fd, False)
 
@@ -1725,7 +1777,10 @@ def _pump_fd(loop, fd: int, sink: Sink, attachment: Attachment) -> None:
         if not chunk:
             attachment._finish()
             return
-        sink(chunk)
+        try:
+            sink(chunk)
+        except Exception as exc:
+            attachment._finish(exc)
 
     attachment._cleanup = lambda: loop.remove_reader(fd)
     loop.add_reader(fd, on_readable)
@@ -1745,8 +1800,9 @@ and add this method after `write`:
 
         ``source`` is an :class:`asyncio.StreamReader` (a subprocess pipe, for
         example), an async iterable of bytes or text, a file-like object with
-        ``fileno()``, or a file descriptor. Returns the :class:`Attachment`, which
-        can cancel the source or be awaited for its end.
+        ``fileno()``, or a file descriptor. A regular file is read to its current
+        end, not followed. Returns the :class:`Attachment`, which can cancel the
+        source or be awaited for its end.
         """
         return start_pump(source, lambda data: self.write(data, stream=stream), stream)
 ```
@@ -1768,7 +1824,7 @@ __all__ = ["Attachment", "Console", "Style", "__version__"]
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `70 passed`. If `test_a_real_subprocess_on_both_streams` is the only failure and its value has the three pieces in another order, the child's sleeps were too short for the machine: raise both `time.sleep` values in the script to `0.3` and run again.
+Expected: `72 passed`. If `test_a_real_subprocess_on_both_streams` is the only failure and its value has the three pieces in another order, the child's sleeps were too short for the machine: raise both `time.sleep` values in the script to `0.3` and run again.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed. Format if needed and re-run the tests.
@@ -2159,7 +2215,7 @@ Expected: one line starting `SELFTEST OK native=` whose `native` and `model` val
 Then the package suite and lint, both unchanged by this task but run anyway:
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `70 passed`.
+Expected: `72 passed`.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed.
@@ -2630,7 +2686,7 @@ BSD-3-Clause.
 - [ ] **Step 2: Run everything**
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `70 passed`.
+Expected: `72 passed`.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/pytest -q -p no:cacheprovider 2>&1 | tail -1`
 Expected: `202 passed, 9 skipped`.
