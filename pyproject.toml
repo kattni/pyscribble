@@ -79,7 +79,7 @@ requires = [
 [tool.briefcase.app.pyscribble.iOS]
 requires = [
     "toga-iOS ~= 0.5.7",
-    "std-nslog ~= 2.0.0",
+    "std-nslog >= 1.0.0",  # 2.x has no iOS wheels yet
     "rubicon-objc >= 0.5.7",
 ]
 
