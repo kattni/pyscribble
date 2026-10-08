@@ -1,0 +1,88 @@
+"""The Bluetooth transport interface.
+
+A transport scans and connects. A connection reads, writes, and subscribes by
+characteristic UUID. Nothing above this module knows which platform it runs on.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+from uuid import UUID
+
+
+@dataclass(frozen=True)
+class Device:
+    id: str
+    """Platform identifier: the CBPeripheral identifier on Apple platforms."""
+    name: str | None
+    rssi: int
+
+
+class BluetoothError(Exception):
+    """Base class for transport failures."""
+
+
+class BluetoothOff(BluetoothError):
+    """Bluetooth is powered off or unavailable."""
+
+
+class BluetoothUnauthorized(BluetoothError):
+    """The app is not allowed to use Bluetooth."""
+
+
+class ConnectTimeout(BluetoothError):
+    """The board did not accept a connection in time, or could not be found."""
+
+
+class PairingFailed(BluetoothError):
+    """The system pairing step did not complete."""
+
+
+class ServiceNotFound(BluetoothError):
+    """The board does not offer the file transfer service."""
+
+
+class Disconnected(BluetoothError):
+    """The connection dropped, or was closed, with work in flight."""
+
+
+NotifyCallback = Callable[[bytes], None]
+DisconnectCallback = Callable[[Exception | None], None]
+FoundCallback = Callable[[Device], None]
+
+
+class Connection(Protocol):
+    device: Device
+    max_write_length: int
+    on_disconnect: DisconnectCallback
+    """Called once when the link closes: ``None`` for a requested close, else the error."""
+
+    async def read(self, characteristic: UUID) -> bytes: ...
+
+    async def write(self, characteristic: UUID, data: bytes) -> None:
+        """Write without response. Splits at ``max_write_length`` and awaits flow control."""
+        ...
+
+    async def subscribe(
+        self, characteristic: UUID, on_notify: NotifyCallback
+    ) -> None: ...
+
+    async def disconnect(self) -> None: ...
+
+
+class Transport(Protocol):
+    async def wait_ready(self) -> None:
+        """Return once Bluetooth is on and authorized; raise BluetoothOff or BluetoothUnauthorized."""
+        ...
+
+    def start_scan(self, service: UUID, on_found: FoundCallback) -> None: ...
+
+    def stop_scan(self) -> None: ...
+
+    async def connect(self, device: Device, timeout: float) -> Connection: ...
+
+    async def reconnect(self, device_id: str, timeout: float) -> Connection:
+        """Connect to a remembered board by identifier, without scanning."""
+        ...
