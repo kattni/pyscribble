@@ -108,8 +108,8 @@ class Attachment:
 
 - The widget is always read-only and always selectable, so text can be copied. The base class's `readonly` is not a parameter. If input is ever added it arrives as a new handler, not by unlocking editing.
 - **Streams** are named channels created on first use. Each has its own decoder and escape-parser state, because a multibyte character or a control sequence may split across chunks and belongs to one stream. All streams share one cursor and one scrollback, like a terminal. The default `styles` maps `stderr` to `Style(color="red")`; any other name starts with the plain style.
-- **Sources** accepted by `attach`: an `asyncio.StreamReader`; any async iterable of `bytes` or `str`; an object with `fileno()`, such as a pipe end or a file. Anything else raises `TypeError`. An attachment ends at EOF; `cancel` ends it early; an error raised by the source is stored on the attachment and raised by `wait`, and nothing is written to the console about it. Attachments are not cancelled by `clear`; the app cancels what it no longer wants.
-- `write` with a `str` skips decoding but passes through the same console semantics. Any other type raises `TypeError`. `max_lines` below 1 raises `ValueError`; an unknown `encoding` raises `LookupError` at construction.
+- **Sources** accepted by `attach`: an `asyncio.StreamReader`; any async iterable of `bytes` or `str`; an object with `fileno()`, such as a pipe end or a file. Anything else raises `TypeError`. An attachment ends at EOF; `cancel` ends it early; an error raised by the source is stored on the attachment and raised by `wait`, and nothing is written to the console about it. When an attachment ends and no other live attachment shares its stream, the console resets that stream's decoder and escape parser, so a source that died mid-sequence cannot swallow the next source's text. Attachments are not cancelled by `clear`; the app cancels what it no longer wants.
+- `write` with a `str` skips decoding but passes through the same console semantics. Any other type raises `TypeError`. `max_lines` below 1 raises `ValueError`; an unknown `encoding` or `errors` raises `LookupError` at construction.
 - `on_change` fires once per flush that changed the display, after the backend calls. That is how an app shows a hint for output that arrived while the console was hidden.
 - `write` and every other method run on the event loop thread. Other threads use `loop.call_soon_threadsafe`.
 
@@ -125,11 +125,11 @@ Bytes are decoded incrementally per stream with the widget's `encoding` and `err
 | `\t` | kept as a character; the view renders it |
 | `ESC [` params, final byte 0x40–0x7E | a CSI sequence; consumed |
 | `ESC ]` text, ended by BEL or `ESC \` | an OSC sequence; consumed |
-| `ESC` then intermediates 0x20–0x2F and a final 0x30–0x7E, or `ESC` then one byte 0x40–0x5F other than `[` and `]` | other escape sequences; consumed |
+| `ESC` then intermediates 0x20–0x2F and a final 0x30–0x7E, or `ESC` then one byte 0x30–0x7E other than `[` and `]` | other escape sequences; consumed |
 | other C0 control characters and DEL | dropped |
 | anything else | written at the cursor, overwriting the cell there or appending; cursor moves right one |
 
-`\r\n` therefore needs no special case. Parser state persists across chunks; a sequence that reaches 256 characters without its terminator is abandoned and dropped, so a corrupt stream cannot hold the parser. When the current line reaches 4096 cells it is committed as if a newline had arrived, so no line grows without bound. Past `max_lines` committed lines, the oldest drop. Every cell remembers the style of the stream that wrote it; committed lines store runs of equal style. `value` is the committed lines joined with `\n`, followed by the current line, so it ends with `\n` exactly when the last character written was a newline.
+`\r\n` therefore needs no special case. Parser state persists across chunks; a sequence that reaches 256 characters without its terminator is abandoned and dropped, so a corrupt stream cannot hold the parser. An `ESC` inside an unfinished CSI, OSC, or intermediate sequence starts a new sequence. A lone surrogate code point becomes U+FFFD, because the native text views cannot hold one. When the current line reaches 4096 cells it is committed as if a newline had arrived, so no line grows without bound. Past `max_lines` committed lines, the oldest drop. Every cell remembers the style of the stream that wrote it; committed lines store runs of equal style. `value` is the committed lines joined with `\n`, followed by the current line, so it ends with `\n` exactly when the last character written was a newline.
 
 Visual wrapping stays the platform default: long lines wrap at the view's width so nothing is hidden off-screen on a phone.
 
