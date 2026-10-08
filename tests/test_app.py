@@ -3,6 +3,7 @@ import asyncio
 from toga.style.pack import NONE, PACK
 
 from pyscribble.app import PyScribBLE
+from pyscribble.ble.fake import FakeBoard
 from pyscribble.preferences import RememberedBoard, save
 from pyscribble.session import SessionState
 from pyscribble.ui import messages
@@ -938,3 +939,72 @@ async def test_a_board_without_a_console_shows_the_placeholder(make_app, settled
     assert pane.console.value == ""
     assert pane.console.placeholder == "Nothing from the board yet."
     assert pane.toggle.text == "Console"
+
+
+async def test_lost_and_reconnected_markers(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    board.console(b"before")  # an unfinished line: the marker must start a new one
+    await settled()
+    board.drop()
+    await settled()
+    assert app.session.state is SessionState.CONNECTED
+    board.console(b"after\n")
+    await settled()
+    pane.console.flush()
+    assert pane.console.value == "before\nConnection lost.\nReconnected.\nafter\n"
+    assert pane.console._impl.shadow == pane.console.value
+
+
+async def test_an_explicit_disconnect_writes_no_marker(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    board.console(b"quiet\n")
+    await settled()
+    app.editor_screen.back._impl.simulate_press()
+    await settled()
+    app.files_screen.disconnect_button._impl.simulate_press()
+    await settled()
+    assert app.session.state is SessionState.SCANNING
+    pane.console.flush()
+    assert pane.console.value == "quiet\n"
+
+
+async def test_connecting_to_a_different_board_clears_the_console(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    board.console(b"from the first board\n")
+    await settled()
+    pane.console.flush()
+    other = FakeBoard(dict(board.files), device_id="fake-board-0002", name="OTHER")
+    app.editor_screen.back._impl.simulate_press()
+    await settled()
+    app.session.transport.board = other  # the next scan finds the other board
+    app.files_screen.disconnect_button._impl.simulate_press()
+    await settled()
+    assert titles(app.connect_screen.boards) == ["OTHER"]
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    assert app.session.state is SessionState.CONNECTED
+    assert app.session.connected_board_id == "fake-board-0002"
+    assert pane.console.value == ""
+    assert pane.console._impl.shadow == ""
+    other.console(b"from the other board\n")
+    await settled()
+    pane.console.flush()
+    assert pane.console.value == "from the other board\n"
+
+
+async def test_reload_banner_appears_after_save(make_app, settled):
+    board, app = await open_code_py(
+        make_app, settled, reload_banner=b"\r\nsoft reboot\r\ncode.py output:\r\n"
+    )
+    pane = app.console_pane
+    pane.toggle._impl.simulate_press()
+    type_text(app, "print('new')\n")
+    app.editor_screen.save_button._impl.simulate_press()
+    await settled()
+    assert board.files["/code.py"] == b"print('new')\n"
+    pane.console.flush()
+    assert pane.console.value == "\nsoft reboot\ncode.py output:\n"
+    assert pane.toggle.text == "Hide console"  # shown while it arrived: no dot

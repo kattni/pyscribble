@@ -12,7 +12,7 @@ from toga.constants import COLUMN, ROW
 from toga.style.pack import NONE, PACK
 
 from pyscribble.constants import CONSOLE_FLEX
-from pyscribble.session import BoardSession
+from pyscribble.session import BoardSession, SessionState
 from pyscribble.ui import messages
 from toga_console import Console, Style
 
@@ -49,6 +49,8 @@ class ConsolePane:
         self.widget.style.display = NONE
         self.shown = False
         self.unseen = False
+        self._board_id: str | None = None  # the board the scrollback came from
+        self._lost = False  # a "Connection lost." marker awaits its "Reconnected."
         session.subscribe(self.on_session_event)
 
     # --- rendering ---
@@ -71,6 +73,29 @@ class ConsolePane:
     def on_session_event(self, event: str, payload) -> None:
         if event == "console_attached":
             self.console.attach(payload, stream=BOARD_STREAM)
+        elif event == "link_lost":
+            self._lost = True
+            self._marker(messages.CONNECTION_LOST_MARKER)
+        elif event == "state_changed" and payload is SessionState.CONNECTED:
+            self._on_connected()
+
+    def _on_connected(self) -> None:
+        board_id = self.session.connected_board_id
+        if self._board_id is not None and board_id != self._board_id:
+            # Output from another board must not pose as this board's.
+            self.console.clear()
+            self._lost = False
+        elif self._lost:
+            self._lost = False
+            self._marker(messages.RECONNECTED_MARKER)
+        self._board_id = board_id
+
+    def _marker(self, text: str) -> None:
+        """Write one of the app's own lines, starting a fresh line if the board's
+        last one is unfinished."""
+        value = self.console.value
+        prefix = "" if not value or value.endswith("\n") else "\n"
+        self.console.write(f"{prefix}{text}\n", stream=APP_STREAM)
 
     # --- user actions ---
 
