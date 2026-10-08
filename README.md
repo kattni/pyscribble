@@ -14,6 +14,7 @@ Version 1 runs on macOS and is headed for iOS and Android. The design is in
 ```console
 uv venv --python 3.14
 uv pip install --group dev
+uv pip install -e packages/toga-console   # the console widget, developed in this repo
 uv pip install --group probe   # optional: the bleak-based dev probe
 ```
 

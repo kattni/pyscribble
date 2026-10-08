@@ -53,6 +53,11 @@ within a metre.
       "Connection lost." then "Reconnected." on their own lines, and output after
       the reconnect keeps arriving.
 - [ ] Connect to a different board: the pane is empty.
+- [ ] Open settings.toml and edit it so the title reads "settings.toml •", then press
+      Console and Hide console: the window keeps its width and Save stays visible
+      in every state of the toggle.
+- [ ] With the pane hidden, let the board print more than a screen of output, then
+      press Console: the pane opens scrolled to the newest lines.
 
 ## Dropped connections
 
