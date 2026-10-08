@@ -41,6 +41,7 @@ from pyscribble.protocol.filetransfer import (
     WriteRequest,
     WriteResponse,
 )
+from pyscribble.protocol.serial import TX_CHARACTERISTIC as CONSOLE_TX
 
 FAKE_RSSI = -50
 
@@ -73,6 +74,8 @@ class FakeBoard:
         advertises_service: bool = True,  # False models a bonded board: name only
         silent: bool = False,
         drop_after_requests: int | None = None,
+        serial: bool = True,  # False models a board without the CircuitPython service
+        reload_banner: bytes | None = None,  # sent after every completed write
     ):
         self.files: dict[str, bytes] = dict(files or {})
         self.directories: set[str] = {"/"} | {_normalize(d) for d in directories}
@@ -90,6 +93,10 @@ class FakeBoard:
         self.advertises_service = advertises_service
         self.silent = silent
         self.drop_after_requests = drop_after_requests
+        self.serial = serial
+        self.reload_banner = reload_banner
+        self.reload_pending = False
+        self.console_subscribed_at: int | None = None
         self.requests: list = []
         self.connections: list[FakeConnection] = []
         self._writing: tuple[str, int, int] | None = None  # path, total size, mtime
@@ -182,6 +189,7 @@ class FakeBoard:
         next_offset = offset + len(data)
         if next_offset >= total:
             self._writing = None
+            self.reload_pending = True  # a completed write makes the board auto-reload
         return [
             WriteResponse(
                 Status.OK, next_offset, mtime, min(self.free_space, total - next_offset)
@@ -207,6 +215,17 @@ class FakeBoard:
         """Drop every live connection, as if the board reset or walked out of range."""
         for connection in list(self.connections):
             connection._close(expected=False)
+
+    # --- the serial console ---
+
+    @property
+    def console_subscribed(self) -> bool:
+        return any(connection._console is not None for connection in self.connections)
+
+    def console(self, data: bytes) -> None:
+        """Send bytes from the board's serial console to every subscribed link."""
+        for connection in list(self.connections):
+            connection._deliver_console(data)
 
 
 class FakeTransport:
@@ -269,6 +288,7 @@ class FakeConnection:
         self.closed = False
         self._parser = StreamParser(REQUEST_PACKETS)
         self._notify: Callable[[bytes], None] | None = None
+        self._console: Callable[[bytes], None] | None = None
         self._served = 0
 
     async def read(self, characteristic: UUID) -> bytes:
@@ -290,6 +310,14 @@ class FakeConnection:
         self, characteristic: UUID, on_notify: Callable[[bytes], None]
     ) -> None:
         self._check_open()
+        if characteristic == CONSOLE_TX:
+            if not self.board.serial:
+                raise KeyError(characteristic)  # no CircuitPython service here
+            if self.board.refuse_pairing:
+                raise PairingFailed()
+            self._console = on_notify
+            self.board.console_subscribed_at = len(self.board.requests)
+            return
         if characteristic != TRANSFER_CHARACTERISTIC:
             raise KeyError(characteristic)
         if self.board.refuse_pairing:
@@ -317,10 +345,24 @@ class FakeConnection:
         size = self.board.notification_size
         for start in range(0, len(stream), size):
             loop.call_soon(self._deliver, stream[start : start + size])
+        if self.board.reload_pending:
+            self.board.reload_pending = False
+            if self.board.reload_banner is not None:
+                self._deliver_console(self.board.reload_banner)
 
     def _deliver(self, piece: bytes) -> None:
         if not self.closed and self._notify is not None:
             self._notify(piece)
+
+    def _deliver_console(self, data: bytes) -> None:
+        loop = asyncio.get_running_loop()
+        size = self.board.notification_size
+        for start in range(0, len(data), size):
+            loop.call_soon(self._deliver_console_piece, data[start : start + size])
+
+    def _deliver_console_piece(self, piece: bytes) -> None:
+        if not self.closed and self._console is not None:
+            self._console(piece)
 
     def _check_open(self) -> None:
         if self.closed:

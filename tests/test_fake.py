@@ -11,6 +11,7 @@ from pyscribble.ble.transport import (
     Disconnected,
     PairingFailed,
 )
+from pyscribble.protocol.client import FileTransferClient
 from pyscribble.protocol.filetransfer import (
     DIRECTORY_FLAG,
     SERVICE_UUID,
@@ -27,6 +28,7 @@ from pyscribble.protocol.filetransfer import (
     WriteRequest,
     WriteResponse,
 )
+from pyscribble.protocol.serial import TX_CHARACTERISTIC
 
 FILES = {
     "/code.py": b"print('hi')\n",
@@ -279,3 +281,36 @@ async def test_scan_finds_nothing_while_bluetooth_is_off():
     await settle()
     assert found == []
     assert transport.scan_count == 1
+
+
+async def test_console_bytes_reach_a_subscriber_in_notification_sized_pieces():
+    transport = FakeTransport(board(notification_size=4))
+    connection = await transport.connect(transport.board.device, 1)
+    pieces = []
+    await connection.subscribe(TX_CHARACTERISTIC, pieces.append)
+    assert transport.board.console_subscribed
+    transport.board.console(b"abcdefgh")
+    await settle()
+    assert pieces == [b"abcd", b"efgh"]
+
+
+async def test_a_board_without_the_serial_service_refuses_the_subscription():
+    transport = FakeTransport(board(serial=False))
+    connection = await transport.connect(transport.board.device, 1)
+    with pytest.raises(KeyError):
+        await connection.subscribe(TX_CHARACTERISTIC, lambda data: None)
+    assert not transport.board.console_subscribed
+
+
+async def test_the_reload_banner_follows_a_completed_write():
+    transport = FakeTransport(
+        board(reload_banner=b"soft reboot\r\n", notification_size=100)
+    )
+    connection = await transport.connect(transport.board.device, 1)
+    received = bytearray()
+    await connection.subscribe(TX_CHARACTERISTIC, received.extend)
+    client = FileTransferClient(connection)
+    await client.start()
+    await client.write_file("/code.py", b"print(1)\n", 1)
+    await settle()
+    assert bytes(received) == b"soft reboot\r\n"
