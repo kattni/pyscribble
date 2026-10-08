@@ -1951,6 +1951,9 @@ BURST = [
     b"\x1b[31mRed via CSI, stripped\x1b[0m\r\n",
     "Split emoji: 🐍".encode()[:-2],
     "🐍".encode()[-2:] + b" done\r\n",
+    # A combining accent that opens a line can hide the newline before it.
+    b"\xcc\x81 accent",
+    b" line\r\n",
 ]
 EXPECTED = (
     "Hello from the burst\n"
@@ -1958,6 +1961,7 @@ EXPECTED = (
     "Backspace demo: abcY\n"
     "Red via CSI, stripped\n"
     "Split emoji: 🐍 done\n"
+    "\u0301 accent line\n"
 )
 CHILD_SCRIPT = (
     "import sys, time\n"
@@ -2017,7 +2021,8 @@ class ConsoleDemo(toga.App):
         def feed():
             for chunk in BURST:
                 os.write(write_end, chunk)
-                time.sleep(0.05)
+                # Outlast the 50 ms flush interval, so each chunk is shown on its own.
+                time.sleep(0.1)
             os.close(write_end)
 
         attachment = self.console.attach(read_end, stream="stderr")
@@ -2058,7 +2063,7 @@ class ConsoleDemo(toga.App):
         self.pipe()
         for _ in range(100):
             await asyncio.sleep(0.05)
-            if self.console.value.count("done") >= 2:
+            if self.console.value.count("accent line") >= 2:
                 break
         await asyncio.sleep(0.2)
         native, model = self.console._impl.get_value(), self.console.value
@@ -2097,6 +2102,7 @@ from toga_cocoa.libs import (
 from toga_cocoa.widgets.multilinetextinput import MultilineTextInput
 
 # NSStringCompareOptions
+NSLiteralSearch = 2  # matches a newline even when a combining character follows it
 NSBackwardsSearch = 4
 # NSFontTraitMask
 NSItalicFontMask = 1 << 0
@@ -2130,13 +2136,18 @@ class Console(MultilineTextInput):
     def set_readonly(self, value):
         self.native_text.editable = False  # a console is never editable
 
+    def set_enabled(self, value):
+        self.native_text.selectable = value  # editing stays off
+
     def set_font(self, font):
         super().set_font(font)
         self.base_font = font._impl.native
         self.attributes = {}
         storage = self.native_text.textStorage
         storage.addAttribute(
-            NSFontAttributeName, value=self.base_font, range=NSRange(0, storage.length())
+            NSFontAttributeName,
+            value=self.base_font,
+            range=NSRange(0, storage.length()),
         )
 
     def set_color(self, value):
@@ -2147,19 +2158,25 @@ class Console(MultilineTextInput):
     # Console backend contract
 
     def replace_tail(self, runs):
+        # Build every piece first: an exception between beginEditing and endEditing
+        # would leave the storage mid-edit.
+        pieces = [
+            NSAttributedString.alloc().initWithString(
+                text, attributes=self._attributes(style)
+            )
+            for text, style in runs
+        ]
         storage = self.native_text.textStorage
         length = storage.length()
-        found = storage.string.rangeOfString("\n", options=NSBackwardsSearch)
+        found = storage.string.rangeOfString(
+            "\n", options=NSBackwardsSearch | NSLiteralSearch
+        )
         start = 0 if found.location == NSNotFound else found.location + 1
         storage.beginEditing()
         if length > start:
             storage.deleteCharactersInRange(NSRange(start, length - start))
-        for text, style in runs:
-            storage.appendAttributedString(
-                NSAttributedString.alloc().initWithString(
-                    text, attributes=self._attributes(style)
-                )
-            )
+        for piece in pieces:
+            storage.appendAttributedString(piece)
         storage.endEditing()
 
     def trim_lines(self, count):
@@ -2169,7 +2186,7 @@ class Console(MultilineTextInput):
         end = 0
         for _ in range(count):
             found = string.rangeOfString(
-                "\n", options=0, range=NSRange(end, length - end)
+                "\n", options=NSLiteralSearch, range=NSRange(end, length - end)
             )
             if found.location == NSNotFound:
                 end = length
@@ -2220,7 +2237,7 @@ Expected: `72 passed`.
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed.
 
-Check by hand when a person is at the Mac (not a gate for this task; record the result in the ledger when it happens): run `briefcase dev` without `CONSOLE_DEMO_EXIT`, press Burst and read the five lines in order; press Pipe and see them again in red; press Subprocess and watch three stdout lines arrive one by one and a red stderr line; press Clear; select some text and copy it; turn Follow off, press Burst twenty times, and confirm the view stays where it was.
+Check by hand when a person is at the Mac (not a gate for this task; record the result in the ledger when it happens): run `briefcase dev` without `CONSOLE_DEMO_EXIT`, press Burst and read the six lines in order; press Pipe and see them again in red; press Subprocess and watch three stdout lines arrive one by one and a red stderr line; press Clear; select some text and copy it; turn Follow off, press Burst twenty times, and confirm the view stays where it was.
 
 - [ ] **Step 5: Commit**
 
@@ -2253,7 +2270,17 @@ cd /Users/kattni/Development/pyscribble/packages/toga-console/examples/console_d
 
 Expected: the first run creates the Xcode project, builds it, boots the simulator, and the app fails at startup with a traceback naming `toga_console.iOS_console` (the module does not exist). No `SELFTEST` line. The loop waits up to twenty minutes for the first build.
 
-- [ ] **Step 2: Implement the iOS backend**
+- [ ] **Step 2: Add a trim round to the demo's self-test**
+
+The self-test so far reaches `replace_tail` only; it never trims. In `packages/toga-console/examples/console_demo/src/console_demo/app.py`, after the first comparison in `self_test`, set `self.console.max_lines = 7` (the console then holds twelve committed lines and trims five, through the newline that precedes the combining-character line), `await asyncio.sleep(0.2)`, and compare `self.console._impl.get_value()` with `self.console.value` again; the verdict is `OK` only when both comparisons hold, and the printed line includes both pairs when they differ. Restore `max_lines` to its default afterwards so the buttons behave as before. Verify on macOS first:
+
+```bash
+cd /Users/kattni/Development/pyscribble/packages/toga-console/examples/console_demo && CONSOLE_DEMO_EXIT=1 timeout 300 ../../../../.venv/bin/briefcase dev -r 2>&1 | tee ../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-macos.log | grep -E "SELFTEST|Traceback|Error" | head
+```
+
+Expected: `SELFTEST OK`.
+
+- [ ] **Step 3: Implement the iOS backend**
 
 `packages/toga-console/src/toga_console/iOS_console.py`:
 
@@ -2432,7 +2459,7 @@ class Console(MultilineTextInput):
         return attributes
 ```
 
-- [ ] **Step 3: Run the demo on the simulator to verify the self-test passes**
+- [ ] **Step 4: Run the demo on the simulator to verify the self-test passes**
 
 ```bash
 cd /Users/kattni/Development/pyscribble/packages/toga-console/examples/console_demo && LOG=../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-ios.log && (../../../../.venv/bin/briefcase run iOS -r -d "iPhone 17 Pro" > "$LOG" 2>&1 & echo $! > "$LOG.pid") && for i in $(seq 1 600); do grep -q -E "SELFTEST|Traceback" "$LOG" && break; sleep 2; done; grep -E "SELFTEST|Traceback" "$LOG" | head -5; kill "$(cat "$LOG.pid")" 2>/dev/null
@@ -2445,10 +2472,10 @@ Expected: `All checks passed!` and no file listed.
 
 Check by hand when a person is at the Mac (not a gate): on the simulator, tap Burst and Pipe and read the lines; long-press the text and confirm a selection with Copy appears and no keyboard; the placeholder shows after Clear and disappears on the next Burst.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-cd /Users/kattni/Development/pyscribble && git add packages/toga-console/src/toga_console/iOS_console.py && git commit -m "Add the iOS console backend"
+cd /Users/kattni/Development/pyscribble && git add packages/toga-console/src/toga_console/iOS_console.py packages/toga-console/examples/console_demo/src/console_demo/app.py && git commit -m "Add the iOS console backend and a trim round in the demo's self-test"
 ```
 
 ---
