@@ -42,7 +42,7 @@ Backends register through entry points in the group `toga_console.backend.<toga 
 PyScribBLE consumes the package from that directory in three places:
 
 - Briefcase: `requires = ["./packages/toga-console"]` in the app's `[tool.briefcase.app.pyscribble]` table. Briefcase turns a local path absolute at build time, so `briefcase dev` and the packaged app both install it.
-- uv: `toga-console` in the `dev` and `test` dependency groups, with `[tool.uv.sources] toga-console = { path = "packages/toga-console", editable = true }`, so pytest and the dummy backend see the entry points.
+- uv: the development venv installs the package editable with `uv pip install -e packages/toga-console`, an explicit command in the README and CI, because a dependency group cannot carry a relative path under `uv pip install --group`.
 - CI: installs both and runs the package's tests as a second pytest command from `packages/toga-console`.
 
 Extraction is a directory move plus a git pin in those three places, the way the editor is consumed today. The first task of the implementation bumps the editor pin to c1cb8aa, the commit that renamed its group.
@@ -141,7 +141,7 @@ Visual wrapping stays the platform default: long lines wrap at the view's width 
 
 ### The flush protocol
 
-A write updates the model and schedules a flush `FLUSH_INTERVAL` later with `loop.call_later`, unless one is pending. `flush()` cancels the pending handle and flushes now. A flush uses three counters: `D`, the committed lines the display showed after the last flush; `C`, the lines committed since, including the old current line if it was committed; `T`, the lines dropped from the top since. The display's tail, the text after its last newline, is always the current line as of the last flush. The flush then issues, in order:
+A write updates the model and schedules a flush: a task that sleeps `FLUSH_INTERVAL` and then applies the changes, unless one is pending. A task rather than a bare `call_later`, because Toga's Android loop only wakes reliably for tasks (the editor's debounce learned this). When no loop is running, the write applies at once. `flush()` cancels the pending handle and flushes now. A flush uses three counters: `D`, the committed lines the display showed after the last flush; `C`, the lines committed since, including the old current line if it was committed; `T`, the lines dropped from the top since. The display's tail, the text after its last newline, is always the current line as of the last flush. The flush then issues, in order:
 
 1. If `T <= D`: `trim_lines(T)` when `T > 0`, then `replace_tail(runs)` where the runs are the `C` newly committed lines, each ending in `\n`, followed by the current line. Afterwards the display shows `D - T + C` committed lines.
 2. If `T > D`: the trim would reach lines the display never showed, so `clear()` then `replace_tail(runs)` with every retained committed line and the current line.

@@ -9,7 +9,7 @@ license-files = ["LICENSE"]
 authors = [{name = "Kattni", email = "hello@kattni.com"}]
 dependencies = [
     # Pinned to a commit until the package is on PyPI.
-    "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@f8c7343",
+    "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@c1cb8aa",
 ]
 
 [project.urls]
@@ -25,7 +25,7 @@ dev = [
     {include-group = "test"},
     "toga-core >= 0.5.7",
     "rubicon-objc >= 0.5.7",
-    "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@f8c7343",
+    "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@c1cb8aa",
     "briefcase >= 0.4.5",
     "ruff",
 ]
@@ -55,7 +55,12 @@ sources = [
 test_sources = [
     "tests",
 ]
-requires = []
+requires = [
+    # The console widget is developed in this repository; Briefcase makes the path
+    # absolute at build time. The Android build must use a wheel instead (see
+    # packages/toga-console/examples/console_demo/pyproject.toml for why).
+    "./packages/toga-console",
+]
 test_requires = [
     "pytest",
     "pytest-asyncio",
@@ -99,4 +104,4 @@ select = ["E", "W", "F", "UP", "B", "ASYNC", "C4", "I"]
 ignore = ["E501", "ASYNC109"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["pyscribble"]
+known-first-party = ["pyscribble", "toga_console"]
