@@ -114,7 +114,7 @@ Nothing above `ble/` imports Rubicon or inspects the platform. `app.py` selects 
 | `IDLE_AUTOSAVE_SECONDS` | 60 s | Idle auto-save |
 | `WINDOW_SIZE` | 400 × 760 | macOS window, phone-shaped |
 
-**Concurrency.** Everything runs on asyncio on Toga's event loop. The CoreBluetooth central manager is created with the main dispatch queue, so its callbacks arrive on the main thread and resolve asyncio futures directly. The Android transport will receive callbacks on a binder thread and hop to the loop inside the transport. Nothing above the transport knows the difference.
+**Concurrency.** Everything runs on asyncio on Toga's event loop. The CoreBluetooth central manager runs on a private serial dispatch queue, and every delegate callback hops onto the asyncio loop with `call_soon_threadsafe` before touching state. That keeps the transport independent of the main run loop, which Toga drives in the app but pytest does not drive in the hardware tests. The Android transport will receive callbacks on a binder thread and hop to the loop the same way. Nothing above the transport knows the difference.
 
 **One session for the life of the app.** `BoardSession` owns the transport, the client, the file list, and the open document. Screens call session methods and subscribe to session events. They hold no state beyond their widgets.
 
