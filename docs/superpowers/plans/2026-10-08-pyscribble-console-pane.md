@@ -1078,4 +1078,14 @@ When the board is available, from Terminal, in this order:
 
 ## Done when
 
-The five tasks are committed; the suite is at `222 passed, 10 skipped`; lint is clean; the app's dev venv holds `toga-console`; and the three board steps are recorded as the owner's, with the real banner text folded into test 10 and the fake once the probe has run.
+The five tasks are committed; the suite is at `225 passed, 10 skipped` (see the execution notes); lint is clean; the app's dev venv holds `toga-console`; and the three board steps are recorded as the owner's, with the real banner text folded into test 10 and the fake once the probe has run.
+
+## Execution notes (2026-10-08)
+
+Executed inline with a fresh reviewer per task and a whole-plan review at the end. The code deviates from the task text in these places, each ruled during execution:
+
+- **Task 1.** The fake's `reload_pending` is consumed in `_serve` right after `handle()` on every path (so a reload that coincides with a drop or a silent board never surfaces as a banner on a later request), and `_write_start` sets it when `total == 0` (a zero-byte write completes in one reply). Two tests pin this: `test_the_reload_banner_follows_a_zero_byte_write` and `test_a_write_completing_on_a_dropped_link_leaves_no_banner_behind`. Counts from here on are +2.
+- **Task 3.** The Step 2 filter `-k console` selects only three of the seven new tests; run the whole file. Imports follow the repository's isort config: `EDITOR_FLEX` before the `pyscribble.document` import, and `toga_console` in the first-party block.
+- **Task 4.** `link_lost` schedules the `Connection lost.` marker with `call_soon` instead of writing it at once: the transport hands each notification to the loop, and the last one can share a turn with the disconnect, so the widget's pump needs that turn to drain the reader first (`test_a_notification_sharing_the_drops_turn_lands_before_the_marker`, +1). The different-board clear also resets `unseen` and re-renders, because `Console.clear()` fires no `on_change`.
+- **Task 5.** The suite ends at `225 passed, 10 skipped`. `briefcase dev --no-run -r` can fail recreating its venv when Finder writes `.DS_Store` into the emptying directory; remove `.briefcase/pyscribble/venv-dev.cpython-314-darwin` and rerun.
+- **Final fix wave.** README Setup installs the console widget (`uv pip install -e packages/toga-console`, as CI does), since the app now imports it at load. The Console checklist gains the top-bar width check (settings.toml dirty, pane toggled: the window keeps its width and Save stays visible) and the first-show scroll check.
