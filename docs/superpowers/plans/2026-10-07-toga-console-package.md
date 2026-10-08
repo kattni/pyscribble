@@ -2907,3 +2907,16 @@ All eight tasks are committed; the package suite passes with warnings as errors;
 - The app's own Android build must install the console from a wheel, not from `./packages/toga-console`, once `examples/console_demo/build` exists inside that directory.
 - `console.on_change` is the hook for the editor's "Console •" dot; `Console.attach` takes the session's `asyncio.StreamReader` as is.
 - Changes to the widget after this plan need `briefcase dev -r` in the app so its dev venv reinstalls the package.
+
+## Final fix wave (after the whole-branch review)
+
+The whole-branch review found no Critical issues and three Important ones, all at edges the spec was silent on; one fix dispatch landed them with tests (commits c4c9e9d and adac27f), and a scoped re-review confirmed each:
+
+1. A stream resets its decoder and escape parser when its last live attachment ends (EOF, cancel, or error), through an `on_end` hook `start_pump` passes to `Attachment._finish`; `Console.attach` counts live attachments per stream. An `ESC` inside an unfinished CSI or intermediate sequence starts a new sequence. `clear()` still keeps stream state.
+2. Lone surrogate code points become U+FFFD in `Scrollback.put`, since no native text view can hold one.
+3. The Android reader thread is tested on every platform: a `fake_android` fixture (faking `sys.getandroidapilevel`) parametrizes the descriptor tests over both pumps, and a cancel test proves the next chunk stays in the pipe for the owner and the thread exits.
+4. `errors` is validated at construction with `codecs.lookup_error`.
+5. A pending flush task that is already done no longer blocks later flushes.
+6. README: sources are delivered to `write` on the loop (Android reads on a helper thread); descriptors on macOS and iOS are switched to non-blocking and never closed by the widget; a stream resets when its last attachment ends.
+
+The package suite is 88 tests after the wave. The spec's section 5 escape range was corrected to 0x30–0x7E and the attachment-end reset, surrogate mapping, and `errors` validation were added to the spec.
