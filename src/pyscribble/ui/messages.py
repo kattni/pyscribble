@@ -8,6 +8,7 @@ from pyscribble.ble.transport import (
     BluetoothError,
     BluetoothOff,
     BluetoothUnauthorized,
+    BondLost,
     ConnectTimeout,
     Disconnected,
     PairingFailed,
@@ -30,6 +31,10 @@ CONNECT_FAILED = "Couldn't connect. Move closer and try again."
 PAIRING_FAILED = (
     "Pairing didn't finish. Press reset on the board, wait for the fast blue blink, "
     "press reset again, then retry."
+)
+BOND_LOST = (
+    "This device remembers an old pairing with the board. Forget the board in "
+    "Bluetooth settings, put it into pairing mode, then tap it again."
 )
 OLD_FIRMWARE = "Update CircuitPython on your board to use PyScribBLE."
 READ_ONLY = (
@@ -95,6 +100,8 @@ def describe(exc: BaseException, *, name: str = "") -> str:
             return BLUETOOTH_OFF
         case BluetoothUnauthorized():
             return BLUETOOTH_UNAUTHORIZED
+        case BondLost():
+            return BOND_LOST
         case PairingFailed():
             return PAIRING_FAILED
         case ConnectTimeout():

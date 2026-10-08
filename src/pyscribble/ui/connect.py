@@ -8,7 +8,12 @@ import logging
 import toga
 from toga.constants import COLUMN
 
-from pyscribble.ble.transport import BluetoothOff, BluetoothUnauthorized, Device
+from pyscribble.ble.transport import (
+    BluetoothOff,
+    BluetoothUnauthorized,
+    Device,
+    Disconnected,
+)
 from pyscribble.constants import SCAN_HINT_SECONDS
 from pyscribble.session import BoardSession, DroppedConnection, SessionState
 from pyscribble.ui import messages
@@ -128,7 +133,9 @@ class ConnectScreen:
                 messages.PAIRING if payload == "pairing" else messages.CONNECTING
             )
             self.render()
-        elif event == "error" and isinstance(payload, DroppedConnection):
+        elif event == "error" and isinstance(
+            payload, (DroppedConnection, BluetoothOff, BluetoothUnauthorized)
+        ):
             self.message = messages.describe(payload)
             self.render()
 
@@ -183,7 +190,11 @@ class ConnectScreen:
         try:
             await self.session.connect(device)
         except Exception as exc:
-            if messages.is_known(exc):
+            if isinstance(exc, Disconnected):
+                # The link dropped before the files screen; nothing was kept.
+                log.warning("connect to %s failed: %s", device.id, exc)
+                self.message = messages.CONNECT_FAILED
+            elif messages.is_known(exc):
                 log.warning("connect to %s failed: %s", device.id, exc)
                 self.message = messages.describe(exc)
             else:

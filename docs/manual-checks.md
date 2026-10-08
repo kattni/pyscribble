@@ -48,6 +48,14 @@ within a metre.
       shows "Connection to CIRCUITPY was lost. Your changes are kept." Bring it
       back, tap it, open code.py: the edit is still there.
 - [ ] Quit with an unsaved edit: "Save changes to code.py?" Yes saves and quits.
+- [ ] While editing, turn Bluetooth off in Control Centre. The connect screen shows
+      "Turn on Bluetooth to find your board." with Retry. Turn Bluetooth on and tap
+      Retry: "Reconnecting to CIRCUITPY…", then the files screen, and the edit is
+      still there.
+- [ ] Make the board forget its bond while this Mac keeps it (re-flash CircuitPython,
+      or reset its bonding storage), then tap the board. The screen shows "This
+      device remembers an old pairing with the board…" rather than "Disconnected,
+      changes kept". Forget the board in System Settings, Bluetooth, and pair again.
 
 ## Launch
 

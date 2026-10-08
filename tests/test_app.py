@@ -791,3 +791,43 @@ async def test_disconnected_quit_prompt_holds_the_idle_autosave(make_app, settle
     assert app.session.saving is False
     app.session.cancel_connect()
     await settled()
+
+
+async def test_bluetooth_off_while_editing_shows_the_sentence_with_retry(
+    make_app, settled
+):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "kept\n")
+    board.bluetooth_state = "off"
+    board.drop()
+    await settled()
+    assert app.main_window.content is app.connect_screen.widget
+    assert plain(app.connect_screen.status.text) == messages.BLUETOOTH_OFF
+    assert app.connect_screen.retry in app.connect_screen.body.children
+    assert app.session.document is not None
+    assert app.session.document.text == "kept\n"
+
+    board.bluetooth_state = "on"
+    app.connect_screen.retry._impl.simulate_press()
+    await settled()
+    assert app.session.state is SessionState.CONNECTED
+    assert app.main_window.content is app.files_screen.widget
+    assert app.session.document.text == "kept\n"
+
+
+async def test_drop_during_connect_shows_the_connect_failed_sentence(make_app, settled):
+    board, app = make_app(drop_after_requests=1)
+    await app.start_session()
+    await settled()
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    assert plain(app.connect_screen.status.text) == messages.CONNECT_FAILED
+    assert app.session.state is SessionState.SCANNING
+    assert app.connect_screen.boards in app.connect_screen.body.children
+
+
+def test_describe_names_the_remedy_for_a_lost_bond():
+    from pyscribble.ble.transport import BondLost, PairingFailed
+
+    assert messages.describe(BondLost()) == messages.BOND_LOST
+    assert messages.describe(PairingFailed()) == messages.PAIRING_FAILED

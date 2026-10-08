@@ -34,6 +34,7 @@ from pyscribble.ble.transport import (
     BluetoothError,
     BluetoothOff,
     BluetoothUnauthorized,
+    BondLost,
     ConnectTimeout,
     Device,
     Disconnected,
@@ -107,9 +108,9 @@ def _translate(error) -> BluetoothError:
     domain = str(error.domain)
     code = int(error.code)
     text = str(error.localizedDescription)
-    if (domain == "CBATTErrorDomain" and code in _ATT_AUTHENTICATION_CODES) or (
-        domain == "CBErrorDomain" and code == _CB_PEER_REMOVED_PAIRING
-    ):
+    if domain == "CBErrorDomain" and code == _CB_PEER_REMOVED_PAIRING:
+        return BondLost(text)
+    if domain == "CBATTErrorDomain" and code in _ATT_AUTHENTICATION_CODES:
         return PairingFailed(text)
     return BluetoothError(text)
 
@@ -149,7 +150,11 @@ class _CentralDelegate(NSObject, protocols=[CBCentralManagerDelegate]):
     def centralManager_didDisconnectPeripheral_error_(
         self, central, peripheral, error
     ) -> None:
-        self.transport._post(self.transport._disconnected, peripheral, _describe(error))
+        self.transport._post(
+            self.transport._disconnected,
+            peripheral,
+            None if error is None else _translate(error),
+        )
 
 
 class _PeripheralDelegate(NSObject, protocols=[CBPeripheralDelegate]):
@@ -237,6 +242,21 @@ class CoreBluetoothTransport:
         for future in waiters:
             if not future.done():
                 future.set_result(None)
+        if state == _STATE_POWERED_ON:
+            if self._on_found is not None:
+                # CoreBluetooth discards a scan requested while it was off.
+                self._manager.scanForPeripheralsWithServices(None, options=None)
+            return
+        # Below powered on, every peripheral this manager handed out is invalid.
+        connections, self._connections = self._connections, {}
+        for connection in connections.values():
+            connection._handle_disconnect(BluetoothError("Bluetooth is off"))
+        futures, self._connect_futures = self._connect_futures, {}
+        for future in futures.values():
+            if not future.done():
+                future.set_exception(BluetoothOff())
+        self._peripherals.clear()
+        self._names.clear()
 
     # --- scanning ---
 
@@ -338,10 +358,10 @@ class CoreBluetoothTransport:
         if future is not None and not future.done():
             future.set_exception(ConnectTimeout(description or "connection failed"))
 
-    def _disconnected(self, peripheral, description: str | None) -> None:
+    def _disconnected(self, peripheral, error: BluetoothError | None) -> None:
         connection = self._connections.pop(str(peripheral.identifier.UUIDString), None)
         if connection is not None:
-            connection._handle_disconnect(description)
+            connection._handle_disconnect(error)
 
 
 class CoreBluetoothConnection:
@@ -522,12 +542,16 @@ class CoreBluetoothConnection:
         if future is not None and not future.done():
             future.set_result(None)
 
-    def _handle_disconnect(self, description: str | None) -> None:
+    def _handle_disconnect(self, error: BluetoothError | None) -> None:
+        if self._closed:
+            return  # already reported: by CoreBluetooth, by a power-off, or by a timeout
         self._closed = True
-        expected = self._close_future is not None
-        error = (
-            None if expected else Disconnected(description or "the board disconnected")
-        )
+        if self._close_future is not None:
+            failure = None  # the close was requested
+        elif isinstance(error, PairingFailed):
+            failure = error  # the bond is gone; say so rather than "disconnected"
+        else:
+            failure = Disconnected(str(error) if error else "the board disconnected")
         pending = [*self._reads.values(), *self._notify_requests.values()]
         if self._write_ready is not None:
             pending.append(self._write_ready)
@@ -535,13 +559,15 @@ class CoreBluetoothConnection:
             pending.append(self._discovery)
         for future in pending:
             if not future.done():
-                future.set_exception(error or Disconnected("the connection was closed"))
+                future.set_exception(
+                    failure or Disconnected("the connection was closed")
+                )
         self._reads.clear()
         self._notify_requests.clear()
         self._write_ready = None
         if self._close_future is not None and not self._close_future.done():
             self._close_future.set_result(None)
-        self.on_disconnect(error)
+        self.on_disconnect(failure)
 
     def _check_open(self) -> None:
         if self._closed:

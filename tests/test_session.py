@@ -570,3 +570,19 @@ async def test_scanning_keeps_circuitpython_boards_and_drops_the_rest(tmp_path):
     session._on_found(Device(id="c", name="Keyboard", rssi=-40, services=frozenset()))
     session._on_found(Device(id="d", name=None, rssi=-40, services=frozenset()))
     assert [device.id for device in session.boards] == ["a", "b", "remembered-id"]
+
+
+async def test_drop_while_bluetooth_is_off_ends_disconnected_without_scanning(tmp_path):
+    board, session, _, events = await connected(tmp_path)
+    await session.open_file("code.py")
+    session.update_text("kept\n")
+    scans = session.transport.scan_count
+    board.bluetooth_state = "off"
+    board.drop()
+    await settle()
+    assert session.state is SessionState.DISCONNECTED
+    error = next(payload for event, payload in events if event == "error")
+    assert isinstance(error, BluetoothOff)
+    assert isinstance(session.last_error, BluetoothOff)
+    assert session.transport.scan_count == scans  # scanning cannot help while it is off
+    assert session.document.text == "kept\n"

@@ -47,8 +47,11 @@ def test_other_errors_stay_generic():
 
 import asyncio  # noqa: E402
 
-from pyscribble.ble.corebluetooth import CoreBluetoothConnection  # noqa: E402
-from pyscribble.ble.transport import Device  # noqa: E402
+from pyscribble.ble.corebluetooth import (  # noqa: E402
+    CoreBluetoothConnection,
+    CoreBluetoothTransport,
+)
+from pyscribble.ble.transport import BluetoothOff, Device, Disconnected  # noqa: E402
 
 
 class StubPeripheral:
@@ -107,3 +110,93 @@ async def test_disconnect_on_an_already_dropped_peripheral_returns_at_once():
     connection = make_connection(peripheral)
     await asyncio.wait_for(connection.disconnect(), 1)
     assert peripheral.cancelled == 0
+
+
+async def test_a_lost_bond_on_the_disconnect_path_reports_pairing_failed():
+    peripheral = StubPeripheral(state=2)
+    connection = make_connection(peripheral)
+    seen = []
+    connection.on_disconnect = seen.append
+    read = asyncio.get_running_loop().create_future()
+    connection._reads[UUID("adaf0100-4669-6c65-5472-616e73666572")] = read
+    connection._handle_disconnect(PairingFailed("peer removed pairing information"))
+    assert isinstance(seen[0], PairingFailed)
+    with pytest.raises(PairingFailed):
+        await read
+
+
+async def test_a_second_disconnect_report_is_ignored():
+    peripheral = StubPeripheral(state=2)
+    connection = make_connection(peripheral)
+    seen = []
+    connection.on_disconnect = seen.append
+    connection._handle_disconnect(None)
+    connection._handle_disconnect(None)
+    assert len(seen) == 1
+
+
+class StubManager:
+    """Just enough of CBCentralManager to count scan requests."""
+
+    def __init__(self):
+        self.scans = 0
+
+    def scanForPeripheralsWithServices(self, services, options=None):
+        self.scans += 1
+
+    def stopScan(self):
+        pass
+
+
+def make_transport():
+    """A transport around a stub manager: the real one needs Bluetooth access."""
+    transport = CoreBluetoothTransport.__new__(CoreBluetoothTransport)
+    transport._loop = asyncio.get_running_loop()
+    transport._state = None
+    transport._state_waiters = []
+    transport._peripherals = {}
+    transport._names = {}
+    transport._connect_futures = {}
+    transport._connections = {}
+    transport._on_found = None
+    transport._manager = StubManager()
+    return transport
+
+
+async def test_power_off_drops_live_connections_and_power_on_resumes_the_scan():
+    transport = make_transport()
+    transport._state_changed(5)
+    transport.start_scan(lambda device: None)
+    assert transport._manager.scans == 1
+    peripheral = StubPeripheral(state=2)
+    connection = CoreBluetoothConnection(
+        transport, peripheral, Device(id="x", name="CIRCUITPY", rssi=0)
+    )
+    transport._connections["x"] = connection
+    transport._peripherals["x"] = peripheral
+    seen = []
+    connection.on_disconnect = seen.append
+    connecting = asyncio.get_running_loop().create_future()
+    transport._connect_futures["y"] = connecting
+
+    transport._state_changed(4)  # powered off: every peripheral is invalid now
+    assert isinstance(seen[0], Disconnected)
+    assert transport._connections == {} and transport._peripherals == {}
+    with pytest.raises(BluetoothOff):
+        await connecting
+    with pytest.raises(BluetoothOff):
+        await transport.wait_ready()
+
+    transport._state_changed(5)  # back on: the scan requested while off was dropped
+    assert transport._manager.scans == 2
+
+
+def test_a_removed_bond_is_reported_as_bond_lost():
+    from pyscribble.ble.transport import BondLost
+
+    error = SimpleNamespace(
+        domain="CBErrorDomain",
+        code=14,
+        localizedDescription="Peer removed pairing information.",
+    )
+    assert isinstance(_translate(error), BondLost)

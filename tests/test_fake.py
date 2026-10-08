@@ -270,3 +270,12 @@ async def test_drop_after_requests_drops_mid_transfer():
     await connection.write(TRANSFER_CHARACTERISTIC, ListdirRequest("/").pack())
     await settle()
     assert len(events) == 1 and isinstance(events[0], Disconnected)
+
+
+async def test_scan_finds_nothing_while_bluetooth_is_off():
+    transport = FakeTransport(board(bluetooth_state="off"))
+    found = []
+    transport.start_scan(found.append)
+    await settle()
+    assert found == []
+    assert transport.scan_count == 1

@@ -42,6 +42,10 @@ class PairingFailed(BluetoothError):
     """The system pairing step did not complete."""
 
 
+class BondLost(PairingFailed):
+    """This device keeps a bond the board no longer has; the user must forget it."""
+
+
 class ServiceNotFound(BluetoothError):
     """The board does not offer the file transfer service."""
 

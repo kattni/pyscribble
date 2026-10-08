@@ -222,6 +222,8 @@ class FakeTransport:
     def start_scan(self, on_found: Callable[[Device], None]) -> None:
         self.scanning = True
         self.scan_count += 1
+        if self.board.bluetooth_state != "on":
+            return  # CoreBluetooth discards a scan requested while it is off
         if self.board.advertises:
             services = (
                 frozenset({SERVICE_UUID})

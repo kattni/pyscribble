@@ -15,6 +15,8 @@ from pathlib import Path
 from pyscribble import preferences
 from pyscribble.ble.transport import (
     BluetoothError,
+    BluetoothOff,
+    BluetoothUnauthorized,
     Connection,
     Device,
     Disconnected,
@@ -295,15 +297,27 @@ class BoardSession:
 
     async def _recover(self) -> None:
         device = self._connected_device
+        bluetooth_problem: BluetoothError | None = None
         try:
+            await self.transport.wait_ready()
             if device is not None and await self._try_reconnect(device.id, device.name):
                 return
+            if isinstance(self.last_error, (BluetoothOff, BluetoothUnauthorized)):
+                bluetooth_problem = self.last_error  # set by the reconnect just now
+        except (BluetoothOff, BluetoothUnauthorized) as exc:
+            bluetooth_problem = self.last_error = exc
+            self._set_state(SessionState.DISCONNECTED)
         except asyncio.CancelledError:
             asyncio.current_task().uncancel()
             self._set_state(SessionState.DISCONNECTED)
         finally:
             if self._connect_task is asyncio.current_task():
                 self._connect_task = None
+        if bluetooth_problem is not None:
+            # Scanning cannot help. The connect screen's Retry starts the session
+            # over once Bluetooth is back, and the kept document survives that.
+            self._emit("error", bluetooth_problem)
+            return
         self.last_error = DroppedConnection(self.board_name)
         self._emit("error", self.last_error)
         self.start_scanning()

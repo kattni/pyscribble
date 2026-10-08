@@ -264,6 +264,9 @@ Exceptions are raised in the layer that knows what happened and translated into 
 | Bluetooth not allowed | transport | "Allow Bluetooth for PyScribBLE in System Settings." |
 | No boards after `SCAN_HINT_SECONDS` | connect screen | The pairing instructions become the main content |
 | Connect timeout | transport | "Couldn't connect. Move closer and try again." with Retry |
+| Bond lost: this device keeps a pairing the board no longer has (CoreBluetooth error 14) | transport | "This device remembers an old pairing with the board. Forget the board in Bluetooth settings, put it into pairing mode, then tap it again." with Retry |
+| Dropped during connect, before the files screen | connect screen | "Couldn't connect. Move closer and try again."; scanning resumes so a tap retries |
+| Bluetooth switched off during a session | session | the link drops, the quiet reconnect is skipped, and the connect screen shows "Turn on Bluetooth to find your board." with Retry; Retry restarts the session once Bluetooth is back and the kept document survives. The transport re-issues a scan that Bluetooth discarded while off |
 | Pairing cancelled or failed | transport | The pairing instructions, with Retry |
 | Version below 4 | client | "Update CircuitPython on your board to use PyScribBLE." |
 | Dropped connection | transport | Quiet reconnect, then "Connection to NAME was lost. Your changes are kept." |
