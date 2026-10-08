@@ -93,7 +93,14 @@ class BleakConnection:
         self.max_write_length = max(20, self._client.mtu_size - 3)
         return self
 
+    def _check_connected(self) -> None:
+        # After a drop, bleak clears its services and raises a generic error from
+        # every call; the transport contract wants Disconnected.
+        if self._client is None or not self._client.is_connected:
+            raise Disconnected("the board is not connected")
+
     async def read(self, characteristic: UUID) -> bytes:
+        self._check_connected()
         try:
             return bytes(await self._client.read_gatt_char(str(characteristic)))
         except BleakError as exc:
@@ -102,6 +109,7 @@ class BleakConnection:
     async def write(self, characteristic: UUID, data: bytes) -> None:
         for start in range(0, len(data), self.max_write_length):
             chunk = data[start : start + self.max_write_length]
+            self._check_connected()
             try:
                 await self._client.write_gatt_char(
                     str(characteristic), chunk, response=False
@@ -112,6 +120,7 @@ class BleakConnection:
     async def subscribe(
         self, characteristic: UUID, on_notify: Callable[[bytes], None]
     ) -> None:
+        self._check_connected()
         try:
             await self._client.start_notify(
                 str(characteristic),
