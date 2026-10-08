@@ -1,0 +1,103 @@
+"""Every sentence the user can read, in one place, in the spec's words."""
+
+from __future__ import annotations
+
+from pyscribble.ble.transport import (
+    BluetoothError,
+    BluetoothOff,
+    BluetoothUnauthorized,
+    ConnectTimeout,
+    Disconnected,
+    PairingFailed,
+)
+from pyscribble.protocol.client import (
+    FileNotFound,
+    FileTransferError,
+    ProtocolError,
+    ReadOnlyFilesystem,
+    TransferTimeout,
+    UnsupportedVersion,
+)
+from pyscribble.session import DroppedConnection, NotTextFile
+
+BLUETOOTH_OFF = "Turn on Bluetooth to find your board."
+BLUETOOTH_UNAUTHORIZED = "Allow Bluetooth for PyScribBLE in System Settings."
+CONNECT_FAILED = "Couldn't connect. Move closer and try again."
+PAIRING_FAILED = (
+    "Pairing didn't finish. Press reset on the board, wait for the fast blue blink, "
+    "press reset again, then retry."
+)
+OLD_FIRMWARE = "Update CircuitPython on your board to use PyScribBLE."
+READ_ONLY = (
+    "The board is read-only right now. If your code calls storage.remount, remove it. "
+    "Otherwise press reset and try again."
+)
+SOMETHING_WRONG = "Something went wrong talking to the board."
+DISCONNECTED_CHANGES_KEPT = "Disconnected, changes kept"
+LOOKING = "Looking for boards…"
+TAP_TO_CONNECT = "Tap your board to connect."
+NO_BOARDS_YET = "No boards found yet. Put your board into pairing mode:"
+CONNECTING = "Connecting…"
+PAIRING = "If asked, accept the pairing request."
+PAIRING_INSTRUCTIONS = (
+    "Press reset on the board. After the startup blinks, when the light blinks blue "
+    "quickly, press reset again. Keep the board close."
+)
+
+
+def lost(name: str) -> str:
+    return f"Connection to {name} was lost. Your changes are kept."
+
+
+def missing(name: str) -> str:
+    return f"{name} is no longer on the board."
+
+
+def not_text(name: str) -> str:
+    return f"{name} isn't a text file."
+
+
+def reconnecting(name: str) -> str:
+    return f"Reconnecting to {name}…"
+
+
+KNOWN_ERRORS = (
+    BluetoothError,
+    FileTransferError,
+    ProtocolError,
+    NotTextFile,
+    DroppedConnection,
+)
+
+
+def is_known(exc: BaseException) -> bool:
+    """True for errors the spec's table names. Anything else gets an error dialog."""
+    return isinstance(exc, KNOWN_ERRORS)
+
+
+def describe(exc: BaseException, *, name: str = "") -> str:
+    """The sentence for an error. Anything unexpected shows its own message."""
+    match exc:
+        case BluetoothOff():
+            return BLUETOOTH_OFF
+        case BluetoothUnauthorized():
+            return BLUETOOTH_UNAUTHORIZED
+        case PairingFailed():
+            return PAIRING_FAILED
+        case ConnectTimeout():
+            return CONNECT_FAILED
+        case UnsupportedVersion():
+            return OLD_FIRMWARE
+        case ReadOnlyFilesystem():
+            return READ_ONLY
+        case FileNotFound():
+            return missing(name)
+        case NotTextFile():
+            return not_text(exc.name)
+        case DroppedConnection():
+            return lost(exc.name)
+        case Disconnected():
+            return DISCONNECTED_CHANGES_KEPT
+        case TransferTimeout() | ProtocolError():
+            return SOMETHING_WRONG
+    return str(exc) or type(exc).__name__

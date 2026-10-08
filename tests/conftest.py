@@ -57,3 +57,49 @@ def make_transport(request):
         return CoreBluetoothTransport(loop)
 
     return factory
+
+
+import asyncio  # noqa: E402
+
+
+@pytest.fixture
+def board_files():
+    return {
+        "/code.py": b"print('hi')\n",
+        "/boot.py": b"# boot\n",
+        "/settings.toml": b'CIRCUITPY_BLE_NAME="CIRCUITPY"\n',
+        "/boot_out.txt": b"Adafruit CircuitPython 10.0.0\n",
+        "/latin1.py": b"# caf\xe9\n",
+        "/lib/neopixel.mpy": b"\x00",
+    }
+
+
+@pytest.fixture
+def make_app(tmp_path, board_files):
+    """Build the real app on the dummy backend around a fake board."""
+    from pyscribble.app import PyScribBLE
+    from pyscribble.ble.fake import FakeBoard, FakeTransport
+
+    def factory(board=None, **board_kwargs):
+        board = board or FakeBoard(board_files, **board_kwargs)
+        app = PyScribBLE(
+            "PyScribBLE",
+            "com.kattni.pyscribble",
+            transport_factory=lambda loop: FakeTransport(board),
+            preferences_path=tmp_path / "last_board.json",
+            logs_path=tmp_path / "logs",
+        )
+        app.main_window._impl.dialog_responses = {}
+        return board, app
+
+    return factory
+
+
+async def settle(turns=10):
+    for _ in range(turns):
+        await asyncio.sleep(0)
+
+
+@pytest.fixture
+def settled():
+    return settle
