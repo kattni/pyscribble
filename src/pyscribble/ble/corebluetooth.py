@@ -40,6 +40,7 @@ from pyscribble.ble.transport import (
     PairingFailed,
     ServiceNotFound,
 )
+from pyscribble.constants import CONNECT_TIMEOUT
 from pyscribble.protocol.filetransfer import (
     TRANSFER_CHARACTERISTIC,
     VERSION_CHARACTERISTIC,
@@ -60,6 +61,10 @@ _STATE_UNAUTHORIZED = 3
 _STATE_POWERED_ON = 5
 # CBCharacteristicWriteType
 _WRITE_WITHOUT_RESPONSE = 1
+# CBPeripheralState
+_PERIPHERAL_DISCONNECTED = 0
+# The smallest write-without-response payload BLE guarantees
+_MIN_WRITE_LENGTH = 20
 # NSError codes that mean the OS pairing step did not complete:
 # CBATTError insufficientAuthentication, insufficientAuthorization, insufficientEncryption
 _ATT_AUTHENTICATION_CODES = {5, 8, 15}
@@ -342,9 +347,6 @@ class CoreBluetoothConnection:
         self._delegate = _PeripheralDelegate.alloc().init()
         self._delegate.connection = self
         peripheral.delegate = self._delegate
-        self.max_write_length = int(
-            peripheral.maximumWriteValueLengthForType(_WRITE_WITHOUT_RESPONSE)
-        )
         self.on_disconnect: Callable[[Exception | None], None] = lambda error: None
         self._characteristics: dict[UUID, ObjCInstance] = {}
         self._discovery: asyncio.Future | None = None
@@ -358,6 +360,15 @@ class CoreBluetoothConnection:
 
     def _post(self, callback, *args) -> None:
         self._loop.call_soon_threadsafe(callback, *args)
+
+    @property
+    def max_write_length(self) -> int:
+        # Read on demand: at didConnect, before MTU negotiation, CoreBluetooth reports
+        # a provisional value. Floored at the BLE minimum so chunking never stalls.
+        reported = int(
+            self._peripheral.maximumWriteValueLengthForType(_WRITE_WITHOUT_RESPONSE)
+        )
+        return max(_MIN_WRITE_LENGTH, reported)
 
     # --- discovery ---
 
@@ -457,9 +468,20 @@ class CoreBluetoothConnection:
     async def disconnect(self) -> None:
         if self._closed:
             return
-        self._close_future = self._loop.create_future()
-        self._transport._manager.cancelPeripheralConnection(self._peripheral)
-        await self._close_future
+        if self._close_future is None:
+            self._close_future = self._loop.create_future()
+            if int(self._peripheral.state) == _PERIPHERAL_DISCONNECTED:
+                # Already gone: CoreBluetooth would never answer a cancel.
+                self._handle_disconnect(None)
+                return
+            self._transport._manager.cancelPeripheralConnection(self._peripheral)
+        try:
+            await asyncio.wait_for(asyncio.shield(self._close_future), CONNECT_TIMEOUT)
+        except TimeoutError:
+            log.warning(
+                "no disconnect callback from CoreBluetooth; treating the link as closed"
+            )
+            self._handle_disconnect(None)
 
     # --- callbacks, already on the loop ---
 
