@@ -1432,7 +1432,7 @@ from toga_dummy.utils import EventLog
 from toga_console import Attachment, Console, Style
 
 
-async def until(predicate, timeout=2.0):
+async def until(predicate, timeout=2.0):  # noqa: ASYNC109
     """Wait for ``predicate()`` to become true; fail loudly if it does not."""
     for _ in range(int(timeout / 0.01)):
         if predicate():
@@ -1668,9 +1668,9 @@ def start_pump(source, sink: Sink, stream: str) -> Attachment:
     loop = asyncio.get_running_loop()
     attachment = Attachment(stream)
     if isinstance(source, asyncio.StreamReader):
-        coroutine = _pump_reader(source, sink)
+        pump = _pump_reader
     elif hasattr(source, "__aiter__"):
-        coroutine = _pump_async_iterable(source, sink)
+        pump = _pump_async_iterable
     elif isinstance(source, int) or hasattr(source, "fileno"):
         fd = source if isinstance(source, int) else source.fileno()
         _pump_fd(loop, fd, sink, attachment)
@@ -1680,13 +1680,15 @@ def start_pump(source, sink: Sink, stream: str) -> Attachment:
             f"cannot attach {type(source).__name__}: expected a StreamReader, "
             "an async iterable, a file-like object, or a file descriptor"
         )
-    attachment._task = loop.create_task(_run(coroutine, attachment))
+    attachment._task = loop.create_task(_run(pump, source, sink, attachment))
     return attachment
 
 
-async def _run(coroutine, attachment: Attachment) -> None:
+async def _run(pump, source, sink: Sink, attachment: Attachment) -> None:
+    # The pump is called here, inside the task: a task cancelled before its first
+    # step never runs this body, and a coroutine built earlier would go unawaited.
     try:
-        await coroutine
+        await pump(source, sink)
     except asyncio.CancelledError:
         attachment._finish()
         raise
