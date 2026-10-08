@@ -1,0 +1,57 @@
+# Manual checks
+
+The automated suites cover everything a fake board can model. These checks need a
+person, a Mac, and a Circuit Playground Bluefruit. Run them before a release and
+after any change to `ble/`, `session.py`, or the screens.
+
+Setup: latest CircuitPython on the board, `briefcase dev` on the Mac, the board
+within a metre.
+
+## Pairing
+
+- [ ] With the board never bonded to this Mac: the connect screen shows "Looking
+      for boards…" and the pairing instructions. Press reset; after the startup
+      blinks, press reset again during the fast blue blink. The board appears.
+- [ ] Tap it. "Connecting…" then "If asked, accept the pairing request." macOS
+      shows a pairing request from CIRCUITPY. Click Connect. The files screen
+      appears with code.py first.
+- [ ] Repeat the first two steps but click Cancel on the pairing request. The
+      connect screen shows the pairing sentence with Retry. Retry, accept, and the
+      files screen appears.
+
+## Bluetooth state
+
+- [ ] Turn Bluetooth off in Control Centre and launch the app: the connect screen
+      shows "Turn on Bluetooth to find your board." Turn it on and tap Retry.
+- [ ] Remove the app's Bluetooth permission in System Settings, Privacy & Security,
+      Bluetooth, and relaunch: the screen shows "Allow Bluetooth for PyScribBLE in
+      System Settings." Restore it.
+
+## Editing
+
+- [ ] Open code.py. Keywords, strings, and comments are coloured; line numbers show.
+- [ ] Edit, then Save. The status reads "Saving…" then "Saved". The board's status
+      light shows a reload and the new code runs (put a `print` in code.py and watch
+      the serial console over USB, or blink a NeoPixel).
+- [ ] Edit and wait a minute without typing. The file saves on its own and the board
+      reloads once.
+- [ ] Edit, press Back, open settings.toml: "Save changes to code.py?" Yes saves and
+      opens settings.toml with TOML colouring. Repeat with No: the edit is gone.
+- [ ] Edit, then Reload: the confirm dialog appears; OK restores the board's text.
+
+## Dropped connections
+
+- [ ] While editing, unplug the board's power for two seconds and plug it back in.
+      The status reads "Reconnecting to CIRCUITPY…", then returns to "Unsaved
+      changes" with Save enabled, and Save writes the edit.
+- [ ] While editing, move the board out of range for a minute. The connect screen
+      shows "Connection to CIRCUITPY was lost. Your changes are kept." Bring it
+      back, tap it, open code.py: the edit is still there.
+- [ ] Quit with an unsaved edit: "Save changes to code.py?" Yes saves and quits.
+
+## Launch
+
+- [ ] Quit and relaunch with the board powered: "Reconnecting to CIRCUITPY…" then
+      the files screen, with no tap needed.
+- [ ] Relaunch with the board off: after about ten seconds the connect screen falls
+      back to scanning.
