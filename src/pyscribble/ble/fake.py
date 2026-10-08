@@ -171,6 +171,8 @@ class FakeBoard:
         existing = self.files.get(path, b"")
         self.files[path] = existing[:total].ljust(total, b"\0")
         self._writing = (path, total, mtime)
+        if total == 0:
+            self.reload_pending = True  # a zero-byte write completes in this reply
         return [
             WriteResponse(
                 Status.OK, offset, mtime, min(self.free_space, total - offset)
@@ -331,6 +333,9 @@ class FakeConnection:
 
     def _serve(self, request) -> None:
         replies = self.board.handle(request)
+        # Consume the flag on every path: a reload while the link drops or the
+        # board is silent must not surface as a banner on a later request.
+        reloading, self.board.reload_pending = self.board.reload_pending, False
         self._served += 1
         if (
             self.board.drop_after_requests is not None
@@ -345,10 +350,8 @@ class FakeConnection:
         size = self.board.notification_size
         for start in range(0, len(stream), size):
             loop.call_soon(self._deliver, stream[start : start + size])
-        if self.board.reload_pending:
-            self.board.reload_pending = False
-            if self.board.reload_banner is not None:
-                self._deliver_console(self.board.reload_banner)
+        if reloading and self.board.reload_banner is not None:
+            self._deliver_console(self.board.reload_banner)
 
     def _deliver(self, piece: bytes) -> None:
         if not self.closed and self._notify is not None:

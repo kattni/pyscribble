@@ -314,3 +314,42 @@ async def test_the_reload_banner_follows_a_completed_write():
     await client.write_file("/code.py", b"print(1)\n", 1)
     await settle()
     assert bytes(received) == b"soft reboot\r\n"
+
+
+async def test_the_reload_banner_follows_a_zero_byte_write():
+    transport = FakeTransport(
+        board(reload_banner=b"soft reboot\r\n", notification_size=100)
+    )
+    connection = await transport.connect(transport.board.device, 1)
+    received = bytearray()
+    await connection.subscribe(TX_CHARACTERISTIC, received.extend)
+    client = FileTransferClient(connection)
+    await client.start()
+    await client.write_file("/code.py", b"", 1)  # completes in one reply
+    await settle()
+    assert bytes(received) == b"soft reboot\r\n"
+
+
+async def test_a_write_completing_on_a_dropped_link_leaves_no_banner_behind():
+    transport = FakeTransport(
+        board(
+            reload_banner=b"soft reboot\r\n",
+            notification_size=100,
+            drop_after_requests=2,
+        )
+    )
+    connection = await transport.connect(transport.board.device, 1)
+    await connection.subscribe(TX_CHARACTERISTIC, lambda data: None)
+    client = FileTransferClient(connection)
+    await client.start()
+    with pytest.raises(Disconnected):  # the link drops as the write completes
+        await client.write_file("/code.py", b"print(1)\n", 1)
+    assert transport.board.files["/code.py"] == b"print(1)\n"
+    connection = await transport.connect(transport.board.device, 1)
+    received = bytearray()
+    await connection.subscribe(TX_CHARACTERISTIC, received.extend)
+    client = FileTransferClient(connection)
+    await client.start()
+    await client.listdir("/")
+    await settle()
+    assert bytes(received) == b""  # the reload happened while nothing was linked
