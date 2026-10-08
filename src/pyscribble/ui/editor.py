@@ -134,6 +134,9 @@ class EditorScreen:
         if document is None:
             return
         if document.dirty:
+            # Hold the idle auto-save while the prompt is open: the edits the user is
+            # about to discard must not reach the board behind the dialog.
+            self.session.cancel_idle_autosave()
             confirmed = await self.app.main_window.dialog(
                 toga.ConfirmDialog(
                     "Reload from the board",
@@ -142,6 +145,9 @@ class EditorScreen:
             )
             if not confirmed:
                 return
+            await (
+                self.session.settle_save()
+            )  # a save that began under the prompt finishes
         try:
             await self.session.reload()
         except Exception as exc:

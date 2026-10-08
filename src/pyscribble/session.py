@@ -422,6 +422,11 @@ class BoardSession:
 
     # --- idle auto-save ---
 
+    @property
+    def idle_autosave_armed(self) -> bool:
+        """True while the idle auto-save timer is waiting to write."""
+        return self._idle_task is not None
+
     def cancel_idle_autosave(self) -> None:
         """Hold the idle auto-save, for example while a prompt about the document is open.
         The next edit starts it again."""

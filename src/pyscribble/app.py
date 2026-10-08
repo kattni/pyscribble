@@ -223,16 +223,22 @@ class PyScribBLE(toga.App):
 
     async def on_exit(self) -> bool:
         await self.session.settle_save()
+        self.session.cancel_idle_autosave()  # nothing may start writing under the prompt
         document = self.session.document
         if document is None or not document.dirty:
             return True
         if self.session.state is not SessionState.CONNECTED:
-            return await self.main_window.dialog(
+            quit_anyway = await self.main_window.dialog(
                 toga.ConfirmDialog(
                     "Unsaved changes",
                     f"Discard unsaved changes to {document.name} and quit?",
                 )
             )
+            if quit_anyway:
+                await (
+                    self.session.settle_save()
+                )  # a reconnect under the prompt may have saved
+            return quit_anyway
         return await self.resolve_unsaved_changes()
 
     async def report_unexpected(self, exc: BaseException) -> None:

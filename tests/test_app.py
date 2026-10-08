@@ -740,6 +740,54 @@ async def test_save_command_while_reconnecting_does_nothing(make_app, settled):
     )
     command.action()
     await settled()
+    assert app.editor_screen.note == ""  # no "Disconnected" note left behind for later
     assert plain(app.editor_screen.status.text) == "Reconnecting to CIRCUITPY…"
+    app.session.cancel_connect()
+    await settled()
+
+
+async def test_reload_prompt_holds_the_idle_autosave(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "about to be discarded\n")
+    await settled()
+    assert app.session.idle_autosave_armed is True
+    seen = {}
+
+    async def confirm_discard(dialog):
+        seen["armed_under_prompt"] = app.session.idle_autosave_armed
+        return True
+
+    app.main_window.dialog = confirm_discard
+    app.editor_screen.reload_button._impl.simulate_press()
+    await settled()
+    assert (
+        seen["armed_under_prompt"] is False
+    )  # the timer cannot write the edits being discarded
+    assert app.editor_screen.editor.value == "print('hi')\n"
+    assert board.files["/code.py"] == b"print('hi')\n"
+
+
+async def test_disconnected_quit_prompt_holds_the_idle_autosave(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+
+    async def slow(device_id, timeout):
+        await asyncio.sleep(3600)
+
+    app.session.transport.reconnect = slow
+    board.drop()
+    await settled()
+    type_text(app, "typed during the quiet reconnect\n")  # arms the idle timer
+    await settled()
+    assert app.session.idle_autosave_armed is True
+    seen = {}
+
+    async def confirm_quit(dialog):
+        seen["armed_under_prompt"] = app.session.idle_autosave_armed
+        return True
+
+    app.main_window.dialog = confirm_quit
+    assert await PyScribBLE.on_exit(app) is True
+    assert seen["armed_under_prompt"] is False
+    assert app.session.saving is False
     app.session.cancel_connect()
     await settled()
