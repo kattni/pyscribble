@@ -422,6 +422,11 @@ class BoardSession:
 
     # --- idle auto-save ---
 
+    def cancel_idle_autosave(self) -> None:
+        """Hold the idle auto-save, for example while a prompt about the document is open.
+        The next edit starts it again."""
+        self._cancel_idle_timer()
+
     def _restart_idle_timer(self) -> None:
         self._cancel_idle_timer()
         self._idle_task = asyncio.get_running_loop().create_task(self._idle_autosave())

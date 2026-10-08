@@ -187,10 +187,13 @@ class PyScribBLE(toga.App):
     async def resolve_unsaved_changes(self) -> bool:
         """Ask about a dirty document. True means proceed; False means stay put.
 
-        Waits for a save in flight first, so a quit or disconnect never cuts a write
-        short, and treats "Yes" as done only once the text is on the board.
+        Waits for a save in flight first, and holds the idle auto-save while the
+        prompt is open, so a quit or disconnect never cuts a write short and "No"
+        really means the edits are not written. "Yes" counts only once the text is
+        on the board.
         """
         await self.session.settle_save()
+        self.session.cancel_idle_autosave()
         document = self.session.document
         if document is None or not document.dirty:
             return True
@@ -208,6 +211,9 @@ class PyScribBLE(toga.App):
             toga.QuestionDialog("Unsaved changes", f"Save changes to {document.name}?")
         )
         if not wants_save:
+            await (
+                self.session.settle_save()
+            )  # a save that began under the prompt finishes
             self.session.close_document()
             return True
         if not await self.editor_screen.save():
@@ -229,8 +235,18 @@ class PyScribBLE(toga.App):
             )
         return await self.resolve_unsaved_changes()
 
+    async def report_unexpected(self, exc: BaseException) -> None:
+        """The spec's last row: anything unexpected goes to an error dialog, and the log."""
+        log.error("unexpected error", exc_info=exc)
+        await self.main_window.dialog(
+            toga.ErrorDialog("Something went wrong", str(exc) or type(exc).__name__)
+        )
+
     async def on_save_command(self, command, **kwargs) -> None:
-        if self.current_screen is self.editor_screen:
+        if (
+            self.current_screen is self.editor_screen
+            and self.session.state is SessionState.CONNECTED
+        ):
             await self.editor_screen.save()
 
     async def on_reload_command(self, command, **kwargs) -> None:

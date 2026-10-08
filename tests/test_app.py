@@ -291,6 +291,15 @@ def test_describe_maps_every_error_to_its_sentence():
     assert messages.is_known(ReadOnlyFilesystem("/code.py")) is True
     assert messages.is_known(ProtocolError("p")) is True
     assert messages.is_known(RuntimeError("boom")) is False
+    from pyscribble.ble.transport import BluetoothError, ServiceNotFound
+    from pyscribble.protocol.client import FileTransferError
+
+    assert messages.describe(ServiceNotFound("no service")) == messages.OLD_FIRMWARE
+    assert messages.describe(BluetoothError("odd")) == messages.CONNECT_FAILED
+    assert (
+        messages.describe(FileTransferError("status 0x02")) == messages.SOMETHING_WRONG
+    )
+    assert messages.wrap("a" * 60) == "a" * 60  # a long name is never split mid-word
 
 
 async def open_code_py(make_app, settled, **board_kwargs):
@@ -623,3 +632,114 @@ async def test_discard_prompt_while_disconnected_closes_the_document(make_app, s
     app.main_window._impl.dialog_responses = {"ConfirmDialog": [True]}
     assert await app.resolve_unsaved_changes() is True
     assert app.session.document is None
+
+
+async def test_unexpected_connect_error_shows_a_dialog_and_resumes_scanning(
+    make_app, settled
+):
+    board, app = make_app()
+    await app.start_session()
+    await settled()
+
+    async def broken(device, timeout):
+        raise RuntimeError("boom")
+
+    app.session.transport.connect = broken
+    app.main_window._impl.dialog_responses = {"ErrorDialog": [None]}
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    assert app.session.state is SessionState.SCANNING
+    assert app.connect_screen.boards in app.connect_screen.body.children
+    assert app.main_window._impl.dialog_responses == {
+        "ErrorDialog": []
+    }  # the dialog was shown
+
+
+async def test_bluetooth_off_during_connect_keeps_retry(make_app, settled):
+    from pyscribble.ble.transport import BluetoothOff
+
+    board, app = make_app()
+    await app.start_session()
+    await settled()
+
+    async def off(device, timeout):
+        raise BluetoothOff()
+
+    app.session.transport.connect = off
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    assert plain(app.connect_screen.status.text) == messages.BLUETOOTH_OFF
+    assert app.connect_screen.retry in app.connect_screen.body.children
+    assert app.session.state is SessionState.DISCONNECTED
+
+
+async def test_unexpected_refresh_error_shows_a_dialog(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    app.editor_screen.back._impl.simulate_press()
+
+    async def broken():
+        raise RuntimeError("boom")
+
+    app.session.refresh_files = broken
+    app.main_window._impl.dialog_responses = {"ErrorDialog": [None]}
+    app.files_screen.refresh_button._impl.simulate_press()
+    await settled()
+    assert app.main_window._impl.dialog_responses == {"ErrorDialog": []}
+
+
+async def test_unexpected_start_error_shows_a_dialog(make_app, settled):
+    board, app = make_app()
+
+    async def broken():
+        raise RuntimeError("boom")
+
+    app.session.start = broken
+    app.main_window._impl.dialog_responses = {"ErrorDialog": [None]}
+    await app.start_session()
+    await settled()
+    assert app.main_window._impl.dialog_responses == {"ErrorDialog": []}
+
+
+async def test_quit_after_no_waits_for_a_save_started_during_the_prompt(
+    make_app, settled
+):
+    board, app = await open_code_py(make_app, settled, free_space=4)
+    type_text(app, "written while the prompt was open\n")
+
+    async def dialog_that_sees_an_autosave_start(dialog):
+        app.loop.create_task(
+            app.session.save()
+        )  # the idle timer fires under the prompt
+        await asyncio.sleep(0)
+        assert app.session.saving is True
+        return False  # the user answers No
+
+    app.main_window.dialog = dialog_that_sees_an_autosave_start
+    assert await PyScribBLE.on_exit(app) is True
+    assert app.session.saving is False
+    assert (
+        board.files["/code.py"] == b"written while the prompt was open\n"
+    )  # never half-written
+
+
+async def test_save_command_while_reconnecting_does_nothing(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "edited\n")
+
+    async def slow(device_id, timeout):
+        await asyncio.sleep(3600)
+
+    app.session.transport.reconnect = slow
+    board.drop()
+    await settled()
+    assert app.session.reconnecting is True
+    import toga
+
+    command = next(
+        c for c in app.commands if isinstance(c, toga.Command) and c.text == "Save"
+    )
+    command.action()
+    await settled()
+    assert plain(app.editor_screen.status.text) == "Reconnecting to CIRCUITPY…"
+    app.session.cancel_connect()
+    await settled()

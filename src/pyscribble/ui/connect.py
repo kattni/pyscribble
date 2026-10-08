@@ -8,7 +8,7 @@ import logging
 import toga
 from toga.constants import COLUMN
 
-from pyscribble.ble.transport import Device
+from pyscribble.ble.transport import BluetoothOff, BluetoothUnauthorized, Device
 from pyscribble.constants import SCAN_HINT_SECONDS
 from pyscribble.session import BoardSession, DroppedConnection, SessionState
 from pyscribble.ui import messages
@@ -188,7 +188,9 @@ class ConnectScreen:
                 self.message = messages.describe(exc)
             else:
                 await self.app.report_unexpected(exc)
-            if self.session.state is SessionState.DISCONNECTED:
+            if isinstance(exc, (BluetoothOff, BluetoothUnauthorized)):
+                pass  # scanning cannot help; Retry restarts once Bluetooth is back
+            elif self.session.state is SessionState.DISCONNECTED:
                 self.session.start_scanning()  # the list comes back, so a tap can retry
         self.render()
 

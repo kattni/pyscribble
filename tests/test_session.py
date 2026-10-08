@@ -533,3 +533,15 @@ async def test_disconnect_waits_for_a_running_save(tmp_path):
     await task
     assert board.files["/code.py"] == b"written in several packets\n"
     assert board.connections == []
+
+
+async def test_cancel_idle_autosave_stops_the_pending_write(tmp_path):
+    board, session, sleep, _ = await connected(tmp_path)
+    await session.open_file("code.py")
+    session.update_text("declined later\n")
+    await settle()
+    assert sleep.requests == [60]
+    session.cancel_idle_autosave()
+    sleep.fire()
+    await settle()
+    assert board.files["/code.py"] == b"print('hi')\n"

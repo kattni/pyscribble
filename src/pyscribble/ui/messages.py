@@ -74,7 +74,11 @@ def wrap(text: str) -> str:
     The words stay verbatim; only line breaks are added.
     """
     return "\n".join(
-        textwrap.fill(line, LABEL_WRAP_COLUMNS) if line else ""
+        textwrap.fill(
+            line, LABEL_WRAP_COLUMNS, break_long_words=False, break_on_hyphens=False
+        )
+        if line
+        else ""
         for line in text.split("\n")
     )
 
