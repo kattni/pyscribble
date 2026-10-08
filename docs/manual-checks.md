@@ -38,6 +38,21 @@ within a metre.
 - [ ] Edit, press Back, open settings.toml: "Save changes to code.py?" Yes saves and
       opens settings.toml with TOML colouring. Repeat with No: the edit is gone.
 - [ ] Edit, then Reload: the confirm dialog appears; OK restores the board's text.
+- [ ] Open code.py, add a line that raises (`1 / 0`), Save, then press Console. The
+      pane opens under the code with the reload banner and the traceback naming the
+      line. Hide it, fix the line, Save: the button reads "Console •" until you
+      open it again.
+
+## Console
+
+- [ ] With the pane shown, press Clear: it empties and shows "Nothing from the
+      board yet." until the next output.
+- [ ] Press Back, open settings.toml: the pane is still shown with the same
+      scrollback.
+- [ ] Unplug the board for two seconds and plug it back in: the pane shows
+      "Connection lost." then "Reconnected." on their own lines, and output after
+      the reconnect keeps arriving.
+- [ ] Connect to a different board: the pane is empty.
 
 ## Dropped connections
 

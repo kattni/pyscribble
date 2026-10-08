@@ -21,12 +21,15 @@ import pytest
 from pyscribble.ble.transport import Disconnected
 from pyscribble.constants import CONNECT_TIMEOUT, PAIRING_TIMEOUT
 from pyscribble.protocol.client import FileNotFound, FileTransferClient
+from pyscribble.protocol.serial import TX_CHARACTERISTIC
 
 pytestmark = pytest.mark.hardware
 
 SCRATCH = "/pyscribble_test.py"
 SCAN_TIMEOUT = 15.0
 RELOAD_SETTLE_SECONDS = 2.0
+CONSOLE_BANNER_SECONDS = 15.0
+"""How long the reload banner may take to arrive over the serial console."""
 
 
 def scratch_payload(size: int) -> bytes:
@@ -185,3 +188,20 @@ async def test_9_reconnect_by_remembered_identifier(board):
     )  # the fixture cleans up through these
     await asyncio.wait_for(board.client.start(), PAIRING_TIMEOUT)
     assert board.client.version >= 4
+
+
+async def test_10_serial_console_shows_the_reload_banner(board):
+    """Subscribing to TX and triggering an auto-reload shows the banner the new run
+    prints, which also proves the subscription survives the reload."""
+    received = bytearray()
+    banner = asyncio.Event()
+
+    def on_notify(data: bytes) -> None:
+        received.extend(data)
+        if b"soft reboot" in received:
+            banner.set()
+
+    await board.connection.subscribe(TX_CHARACTERISTIC, on_notify)
+    await board.client.write_file(SCRATCH, scratch_payload(64), time.time_ns())
+    await asyncio.wait_for(banner.wait(), CONSOLE_BANNER_SECONDS)
+    assert b"soft reboot" in received
