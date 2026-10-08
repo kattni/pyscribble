@@ -976,6 +976,7 @@ async def test_connecting_to_a_different_board_clears_the_console(make_app, sett
     board.console(b"from the first board\n")
     await settled()
     pane.console.flush()
+    assert pane.toggle.text == "Console •"  # hidden, with the first board's line unseen
     other = FakeBoard(dict(board.files), device_id="fake-board-0002", name="OTHER")
     app.editor_screen.back._impl.simulate_press()
     await settled()
@@ -989,10 +990,12 @@ async def test_connecting_to_a_different_board_clears_the_console(make_app, sett
     assert app.session.connected_board_id == "fake-board-0002"
     assert pane.console.value == ""
     assert pane.console._impl.shadow == ""
+    assert pane.toggle.text == "Console"  # nothing left to see: no dot
     other.console(b"from the other board\n")
     await settled()
     pane.console.flush()
     assert pane.console.value == "from the other board\n"
+    assert pane.toggle.text == "Console •"
 
 
 async def test_reload_banner_appears_after_save(make_app, settled):
@@ -1008,3 +1011,21 @@ async def test_reload_banner_appears_after_save(make_app, settled):
     pane.console.flush()
     assert pane.console.value == "\nsoft reboot\ncode.py output:\n"
     assert pane.toggle.text == "Hide console"  # shown while it arrived: no dot
+
+
+async def test_a_notification_sharing_the_drops_turn_lands_before_the_marker(
+    make_app, settled
+):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    pane.toggle._impl.simulate_press()
+    # The transport hands each notification to the loop, and the last one can share
+    # a turn with the disconnect: its bytes sit unread in the reader as the link ends.
+    asyncio.get_running_loop().call_soon(app.session.console_reader.feed, b"last words")
+    board.drop()
+    await settled()
+    assert app.session.state is SessionState.CONNECTED
+    pane.console.flush()
+    assert pane.console.value == "last words\nConnection lost.\nReconnected.\n"
+    assert pane.widget.style.display == PACK  # shown survives the reconnect
+    assert pane.toggle.text == "Hide console"

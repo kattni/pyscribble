@@ -7,6 +7,8 @@ arrives while it is hidden puts a dot on the toggle.
 
 from __future__ import annotations
 
+import asyncio
+
 import toga
 from toga.constants import COLUMN, ROW
 from toga.style.pack import NONE, PACK
@@ -75,7 +77,12 @@ class ConsolePane:
             self.console.attach(payload, stream=BOARD_STREAM)
         elif event == "link_lost":
             self._lost = True
-            self._marker(messages.CONNECTION_LOST_MARKER)
+            # The transport hands notifications to the loop, and the last one can
+            # share a turn with the disconnect: give the widget's pump that turn to
+            # drain the reader, so the marker follows the board's final bytes.
+            asyncio.get_running_loop().call_soon(
+                self._marker, messages.CONNECTION_LOST_MARKER
+            )
         elif event == "state_changed" and payload is SessionState.CONNECTED:
             self._on_connected()
 
@@ -85,6 +92,8 @@ class ConsolePane:
             # Output from another board must not pose as this board's.
             self.console.clear()
             self._lost = False
+            self.unseen = False  # clear() fires no on_change; nothing is left to see
+            self.render()
         elif self._lost:
             self._lost = False
             self._marker(messages.RECONNECTED_MARKER)
