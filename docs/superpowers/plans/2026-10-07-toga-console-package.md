@@ -1924,9 +1924,10 @@ if __name__ == "__main__":
 
 The self-test runs at startup and from its button: it writes the burst directly,
 then streams the same bytes through an OS pipe, and compares the native view's
-text with the model's text and with the expected text. The verdict is printed as
-``SELFTEST OK`` or ``SELFTEST FAIL`` so a log reader can check a backend without
-eyes on the screen.
+text with the model's text and with the expected text. It then trims the console
+to seven lines and compares the native view's text with the model's again. The
+verdict is printed as ``SELFTEST OK`` or ``SELFTEST FAIL`` so a log reader can
+check a backend without eyes on the screen.
 """
 
 import asyncio
@@ -1940,6 +1941,7 @@ from toga.constants import COLUMN, ROW
 from toga.platform import current_platform
 
 from toga_console import Console
+from toga_console.model import DEFAULT_MAX_LINES
 
 BURST = [
     b"Hello from the burst\r\n",
@@ -2067,9 +2069,22 @@ class ConsoleDemo(toga.App):
                 break
         await asyncio.sleep(0.2)
         native, model = self.console._impl.get_value(), self.console.value
-        verdict = "OK" if native == model == EXPECTED * 2 else "FAIL"
+        ok = native == model == EXPECTED * 2
+        # Twelve lines down to seven: the trim runs through the newline that precedes
+        # the combining-character line.
+        self.console.max_lines = 7
+        await asyncio.sleep(0.2)
+        trimmed_native = self.console._impl.get_value()
+        trimmed_model = self.console.value
+        self.console.max_lines = DEFAULT_MAX_LINES
+        ok = ok and trimmed_native == trimmed_model
+        verdict = "OK" if ok else "FAIL"
         self.result.text = f"Self-test {verdict}"
-        print(f"SELFTEST {verdict} native={native!r} model={model!r}", flush=True)
+        print(
+            f"SELFTEST {verdict} native={native!r} model={model!r} "
+            f"trimmed_native={trimmed_native!r} trimmed_model={trimmed_model!r}",
+            flush=True,
+        )
 
 
 def main():
@@ -2285,14 +2300,13 @@ Expected: `SELFTEST OK`.
 `packages/toga-console/src/toga_console/iOS_console.py`:
 
 ```python
-from rubicon.objc import NSRange, send_message
+from rubicon.objc import NSMutableDictionary, NSRange, send_message
 from rubicon.objc.types import NSInteger
 from toga_iOS.colors import native_color
 from toga_iOS.libs import (
     NSAttributedString,
     NSFontAttributeName,
     NSForegroundColorAttributeName,
-    NSMutableDictionary,
     UIColor,
     UIFont,
     UIFontDescriptorTraitBold,
@@ -2503,7 +2517,17 @@ cd /Users/kattni/Development/pyscribble/packages/toga-console/examples/console_d
 
 Expected: Briefcase uses its managed SDK and JDK under `~/Library/Caches/org.beeware.briefcase/tools`, the Gradle build runs (several minutes the first time), the `beePhone` emulator boots, and the app fails at startup with a traceback naming `toga_console.android_console`. No `SELFTEST` line. If the log ends with a prompt about which device to use, the `-d @beePhone` name does not match: run `~/Library/Caches/org.beeware.briefcase/tools/android_sdk/emulator/emulator -list-avds` and use a listed name.
 
-- [ ] **Step 2: Implement the Android backend**
+- [ ] **Step 2: Pin the trimmed text in the demo's self-test**
+
+The trim round compares native with model only, so a model that stopped trimming would still pass. In `self_test`, require as well that the trimmed model text equals `"\u0301 accent line\n" + EXPECTED` (the last seven lines), and print the trimmed model text when that fails. Verify on macOS first:
+
+```bash
+cd /Users/kattni/Development/pyscribble/packages/toga-console/examples/console_demo && CONSOLE_DEMO_EXIT=1 timeout 300 ../../../../.venv/bin/briefcase dev -r 2>&1 | tee ../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-macos.log | grep -E "SELFTEST|Traceback|Error" | head
+```
+
+Expected: `SELFTEST OK`.
+
+- [ ] **Step 3: Implement the Android backend**
 
 `packages/toga-console/src/toga_console/android_console.py`:
 
@@ -2584,7 +2608,7 @@ class Console(MultilineTextInput):
         return spannable
 ```
 
-- [ ] **Step 3: Rebuild the wheel and run the demo on the emulator to verify the self-test passes**
+- [ ] **Step 4: Rebuild the wheel and run the demo on the emulator to verify the self-test passes**
 
 ```bash
 cd /Users/kattni/Development/pyscribble/packages/toga-console && rm -rf dist && uv build 2>&1 | tail -1 && cd examples/console_demo && LOG=../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-android.log && (../../../../.venv/bin/briefcase run android -r -d @beePhone > "$LOG" 2>&1 & echo $! > "$LOG.pid") && for i in $(seq 1 900); do grep -q -E "SELFTEST|Traceback|BUILD FAILED" "$LOG" && break; sleep 2; done; grep -E "SELFTEST|Traceback|BUILD FAILED" "$LOG" | head -5; kill "$(cat "$LOG.pid")" 2>/dev/null
@@ -2603,10 +2627,10 @@ Also confirm, with a throwaway script or a log line, that `console.enabled = Fal
 
 Check by hand when a person is at the Mac (not a gate): on the emulator, tap Burst and Pipe and read the lines; long-press the text and confirm selection handles and Copy appear with no keyboard; scroll by touch after twenty Bursts with Follow off.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-cd /Users/kattni/Development/pyscribble && git add packages/toga-console/src/toga_console/android_console.py && git commit -m "Add the Android console backend"
+cd /Users/kattni/Development/pyscribble && git add packages/toga-console/src/toga_console/android_console.py packages/toga-console/examples/console_demo/src/console_demo/app.py && git commit -m "Add the Android console backend and pin the trimmed text in the demo's self-test"
 ```
 
 ---
