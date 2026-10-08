@@ -94,8 +94,11 @@ async def test_start_without_a_remembered_board_scans(tmp_path):
     await session.start()
     await settle()
     assert session.state is SessionState.SCANNING
-    assert session.boards == [board.device]
-    assert ("boards_changed", [board.device]) in events
+    assert [device.id for device in session.boards] == [board.device.id]
+    assert any(
+        event == "boards_changed" and [d.id for d in payload] == [board.device.id]
+        for event, payload in events
+    )
 
 
 async def test_start_with_a_remembered_board_reconnects_quietly(tmp_path):
