@@ -1644,13 +1644,17 @@ Expected: FAIL at collection with `ImportError: cannot import name 'Attachment' 
 `packages/toga-console/src/toga_console/sources.py`:
 
 ```python
-"""The pumps behind ``Console.attach``: one task or reader hook per source."""
+"""The pumps behind ``Console.attach``: one task, reader hook, or thread per source."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import select
 import stat
+import sys
+import threading
 from collections.abc import Callable
 
 READ_CHUNK = 4096
@@ -1715,6 +1719,8 @@ def start_pump(source, sink: Sink, stream: str) -> Attachment:
             # A selector cannot see the end of a regular file: kqueue stops reporting
             # it readable there, and epoll refuses it. Read it to its end in a task.
             attachment._task = loop.create_task(_run(_pump_file, fd, sink, attachment))
+        elif hasattr(sys, "getandroidapilevel"):
+            _pump_fd_thread(loop, fd, sink, attachment)
         else:
             _pump_fd(loop, fd, sink, attachment)
         return attachment
@@ -1784,6 +1790,63 @@ def _pump_fd(loop, fd: int, sink: Sink, attachment: Attachment) -> None:
 
     attachment._cleanup = lambda: loop.remove_reader(fd)
     loop.add_reader(fd, on_readable)
+
+
+def _pump_fd_thread(loop, fd: int, sink: Sink, attachment: Attachment) -> None:
+    """Read a descriptor on a daemon thread, for Android.
+
+    Toga's Android selector passes on only read and write readiness, and Android
+    reports a pipe whose writer has closed as a hang-up alone, so a reader added with
+    ``add_reader`` never sees the EOF. This thread waits in ``poll()`` instead, which
+    always reports a hang-up, and the read that follows returns the EOF. It also
+    polls a private wake pipe. The attachment's cleanup writes a byte to the wake
+    pipe and closes its write end, so ``cancel`` ends the thread without another
+    read, and whatever arrives later stays in the descriptor for its owner. The
+    thread closes the wake pipe's read end as it exits. The descriptor's blocking
+    mode is left as it is; a read that would block is retried.
+    """
+    wake_r, wake_w = os.pipe()
+
+    def deliver(chunk: bytes) -> None:
+        if attachment.done:
+            return
+        try:
+            sink(chunk)
+        except Exception as exc:
+            attachment._finish(exc)
+
+    def wake() -> None:
+        # Attachment._finish calls this once, on the loop. The thread may already
+        # have closed its end, so the write can fail.
+        with contextlib.suppress(OSError):
+            os.write(wake_w, b"\0")
+        with contextlib.suppress(OSError):
+            os.close(wake_w)
+
+    def read() -> None:
+        poller = select.poll()
+        poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        poller.register(wake_r, select.POLLIN)
+        try:
+            while True:
+                if any(ready == wake_r for ready, _events in poller.poll()):
+                    break
+                try:
+                    chunk = os.read(fd, READ_CHUNK)
+                except BlockingIOError:
+                    continue
+                except OSError as exc:
+                    loop.call_soon_threadsafe(attachment._finish, exc)
+                    break
+                if not chunk:
+                    loop.call_soon_threadsafe(attachment._finish)
+                    break
+                loop.call_soon_threadsafe(deliver, chunk)
+        finally:
+            os.close(wake_r)
+
+    attachment._cleanup = wake
+    threading.Thread(target=read, daemon=True).start()
 ```
 
 In `packages/toga-console/src/toga_console/console.py`, add the import after the `.model` import:
@@ -1923,9 +1986,10 @@ if __name__ == "__main__":
 """Console Demo: feeds the toga-console widget from a burst, a pipe, and a subprocess.
 
 The self-test runs at startup and from its button: it writes the burst directly,
-then streams the same bytes through an OS pipe, and compares the native view's
-text with the model's text and with the expected text. It then trims the console
-to seven lines and compares the native view's text with the model's again. The
+then streams the same bytes through an OS pipe until the pipe's attachment sees
+the end, and compares the native view's text with the model's text and with the
+expected text. It then trims the console to seven lines and compares the native
+view's text with the model's text and with the last seven expected lines. The
 verdict is printed as ``SELFTEST OK`` or ``SELFTEST FAIL`` so a log reader can
 check a backend without eyes on the screen.
 """
@@ -1965,6 +2029,8 @@ EXPECTED = (
     "Split emoji: 🐍 done\n"
     "\u0301 accent line\n"
 )
+# The self-test's trim keeps the last seven of its twelve lines.
+TRIMMED = "\u0301 accent line\n" + EXPECTED
 CHILD_SCRIPT = (
     "import sys, time\n"
     "for i in range(3):\n"
@@ -2030,6 +2096,7 @@ class ConsoleDemo(toga.App):
         attachment = self.console.attach(read_end, stream="stderr")
         threading.Thread(target=feed, daemon=True).start()
         asyncio.get_running_loop().create_task(self._close_after(attachment, read_end))
+        return attachment
 
     async def _close_after(self, attachment, fd):
         try:
@@ -2062,14 +2129,16 @@ class ConsoleDemo(toga.App):
         self.console.clear()
         self.burst()
         await asyncio.sleep(0.2)
-        self.pipe()
+        attachment = self.pipe()
         for _ in range(100):
             await asyncio.sleep(0.05)
-            if self.console.value.count("accent line") >= 2:
+            if self.console.value.count("accent line") >= 2 and attachment.done:
                 break
         await asyncio.sleep(0.2)
         native, model = self.console._impl.get_value(), self.console.value
-        ok = native == model == EXPECTED * 2
+        # The pipe's end must reach its attachment, on Android too.
+        pipe_done = attachment.done
+        ok = native == model == EXPECTED * 2 and pipe_done
         # Twelve lines down to seven: the trim runs through the newline that precedes
         # the combining-character line.
         self.console.max_lines = 7
@@ -2077,12 +2146,13 @@ class ConsoleDemo(toga.App):
         trimmed_native = self.console._impl.get_value()
         trimmed_model = self.console.value
         self.console.max_lines = DEFAULT_MAX_LINES
-        ok = ok and trimmed_native == trimmed_model
+        ok = ok and trimmed_native == trimmed_model == TRIMMED
         verdict = "OK" if ok else "FAIL"
         self.result.text = f"Self-test {verdict}"
         print(
             f"SELFTEST {verdict} native={native!r} model={model!r} "
-            f"trimmed_native={trimmed_native!r} trimmed_model={trimmed_model!r}",
+            f"trimmed_native={trimmed_native!r} trimmed_model={trimmed_model!r} "
+            f"pipe_done={pipe_done}",
             flush=True,
         )
 
@@ -2532,11 +2602,26 @@ Expected: `SELFTEST OK`.
 `packages/toga-console/src/toga_console/android_console.py`:
 
 ```python
+import weakref
+
 from android.graphics import Typeface
-from android.text import InputType, SpannableString, Spanned, TextUtils
+from android.text import Selection, SpannableString, Spanned, TextUtils
 from android.text.style import ForegroundColorSpan, StyleSpan
+from java import dynamic_proxy
+from java.lang import Runnable
 from toga_android.colors import native_color
+from toga_android.widgets.base import suppress_reference_error
 from toga_android.widgets.multilinetextinput import MultilineTextInput
+
+
+class TogaBottomScroller(dynamic_proxy(Runnable)):
+    def __init__(self, impl):
+        super().__init__()
+        self.impl = weakref.proxy(impl)
+
+    def run(self):
+        with suppress_reference_error():
+            self.impl._scroll_to_bottom_now()
 
 
 class Console(MultilineTextInput):
@@ -2545,12 +2630,14 @@ class Console(MultilineTextInput):
         native = self.native
         # Read-only but selectable: with no key listener nothing can be typed and no
         # keyboard appears, while selectable text keeps copying and touch scrolling.
+        # Clearing the key listener also sets the input type to TYPE_NULL, so no
+        # suggestions or autocorrection apply. Never call setInputType() after
+        # this: it installs a key listener again, and a type without the multi-line
+        # flag turns the view into a single line.
         native.setKeyListener(None)
         native.setTextIsSelectable(True)
         native.setCursorVisible(False)
-        native.setInputType(
-            native.getInputType() | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        )
+        self.bottom_scroller = TogaBottomScroller(self)
 
     def set_readonly(self, readonly):
         # Always read-only. The base would make the view unfocusable, which also
@@ -2562,10 +2649,36 @@ class Console(MultilineTextInput):
         # on_change once per flush.
         pass
 
+    def scroll_to_bottom(self):
+        # Scroll the view, never the selection: the base moves the cursor to the
+        # end, and the view would then follow it (see _drop_caret). Posted, so it
+        # runs after the next layout pass.
+        self.native.post(self.bottom_scroller)
+
+    def _scroll_to_bottom_now(self):
+        bottom = self._bottom()
+        if bottom is not None:
+            self.native.scrollTo(0, bottom)
+
+    def _bottom(self):
+        # The scroll offset that shows the end of the text; None before the first
+        # layout pass.
+        native = self.native
+        layout = native.getLayout()
+        if layout is None:
+            return None
+        text_bottom = (
+            layout.getLineTop(layout.getLineCount())
+            + native.getPaddingTop()
+            + native.getPaddingBottom()
+        )
+        return max(0, text_bottom - native.getHeight())
+
     # Console backend contract
 
     def replace_tail(self, runs):
         editable = self.native.getText()
+        self._drop_caret(editable)
         start = TextUtils.lastIndexOf(editable, "\n") + 1
         editable.delete(start, editable.length())
         for text, style in runs:
@@ -2573,6 +2686,7 @@ class Console(MultilineTextInput):
 
     def trim_lines(self, count):
         editable = self.native.getText()
+        self._drop_caret(editable)
         end = 0
         for _ in range(count):
             index = TextUtils.indexOf(editable, "\n", end)
@@ -2582,11 +2696,25 @@ class Console(MultilineTextInput):
             end = index + 1
         if end:
             editable.delete(0, end)
+            # TextView keeps its scroll offset when the text shrinks, which could
+            # leave the view past the end of what remains.
+            bottom = self._bottom()
+            if bottom is not None and self.native.getScrollY() > bottom:
+                self.native.scrollTo(0, bottom)
 
     def clear(self):
         self.native.getText().clear()
+        self.native.scrollTo(0, 0)  # TextView would keep the old offset
 
-    # Styles
+    # Selection and styles
+
+    def _drop_caret(self, editable):
+        # TextView scrolls the selection into view after every edit, and output
+        # appended at a caret carries it along, so a caret would pull the view to
+        # itself on every flush, follow or not. A selected range is the user's.
+        start = Selection.getSelectionStart(editable)
+        if start >= 0 and start == Selection.getSelectionEnd(editable):
+            Selection.removeSelection(editable)
 
     def _spannable(self, text, style):
         spannable = SpannableString(text)
