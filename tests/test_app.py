@@ -1,3 +1,4 @@
+from pyscribble.app import PyScribBLE
 from pyscribble.preferences import RememberedBoard, save
 from pyscribble.session import SessionState
 from pyscribble.ui import messages
@@ -282,3 +283,262 @@ def test_describe_maps_every_error_to_its_sentence():
     assert messages.is_known(ReadOnlyFilesystem("/code.py")) is True
     assert messages.is_known(ProtocolError("p")) is True
     assert messages.is_known(RuntimeError("boom")) is False
+
+
+async def open_code_py(make_app, settled, **board_kwargs):
+    board, app = make_app(**board_kwargs)
+    await app.start_session()
+    await settled()
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    app.files_screen.files._impl.simulate_selection(0)
+    await settled()
+    return board, app
+
+
+def type_text(app, text):
+    app.editor_screen.editor.value = text
+    app.editor_screen.editor._impl.simulate_change()
+
+
+async def test_opening_a_file_shows_the_editor_with_highlighting(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    assert app.main_window.content is app.editor_screen.widget
+    assert app.editor_screen.editor.value == "print('hi')\n"
+    assert app.editor_screen.editor.language == "python"
+    assert app.editor_screen.editor.show_line_numbers is True
+    assert app.editor_screen.bar.title.text == "code.py"
+    assert app.editor_screen.save_button.enabled is False
+    assert app.editor_screen.status.text == ""
+
+
+async def test_settings_toml_gets_the_toml_language(make_app, settled):
+    board, app = make_app()
+    await app.start_session()
+    await settled()
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    app.files_screen.files._impl.simulate_selection(
+        index_of(app.files_screen.files, "settings.toml")
+    )
+    await settled()
+    assert app.editor_screen.editor.language == "toml"
+
+
+async def test_typing_marks_dirty_and_enables_save(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "print('edited')\n")
+    assert app.session.document.dirty is True
+    assert app.editor_screen.bar.title.text == "code.py •"
+    assert app.editor_screen.save_button.enabled is True
+    assert app.editor_screen.status.text == "Unsaved changes"
+
+
+async def test_save_button_writes_and_reports_saved(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "print('edited')\n")
+    app.editor_screen.save_button._impl.simulate_press()
+    await settled()
+    assert board.files["/code.py"] == b"print('edited')\n"
+    assert app.editor_screen.status.text == "Saved"
+    assert app.editor_screen.save_button.enabled is False
+    assert app.editor_screen.bar.title.text == "code.py"
+
+
+async def test_save_command_has_the_standard_shortcut(make_app, settled):
+    import toga
+
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "x = 1\n")
+    command = next(
+        c for c in app.commands if isinstance(c, toga.Command) and c.text == "Save"
+    )
+    assert command.shortcut == toga.Key.MOD_1 + "s"
+    command.action()
+    await settled()
+    assert board.files["/code.py"] == b"x = 1\n"
+
+
+async def test_reload_with_a_dirty_document_asks_first(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "mine\n")
+    board.files["/code.py"] = b"theirs\n"
+    app.main_window._impl.dialog_responses = {"ConfirmDialog": [False, True]}
+    app.editor_screen.reload_button._impl.simulate_press()
+    await settled()
+    assert app.editor_screen.editor.value == "mine\n"
+    app.editor_screen.reload_button._impl.simulate_press()
+    await settled()
+    assert app.editor_screen.editor.value == "theirs\n"
+    assert app.session.document.dirty is False
+
+
+async def test_back_keeps_the_document_and_marks_it_in_the_list(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "kept\n")
+    app.editor_screen.back._impl.simulate_press()
+    await settled()
+    assert app.main_window.content is app.files_screen.widget
+    assert subtitles(app.files_screen.files)[0] == "Unsaved changes"
+    app.files_screen.files._impl.simulate_selection(0)
+    await settled()
+    assert app.main_window.content is app.editor_screen.widget
+    assert app.editor_screen.editor.value == "kept\n"  # not re-read from the board
+
+
+async def test_opening_another_file_asks_to_save(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "saved on the way out\n")
+    app.editor_screen.back._impl.simulate_press()
+    app.main_window._impl.dialog_responses = {"QuestionDialog": [True]}
+    app.files_screen.files._impl.simulate_selection(
+        index_of(app.files_screen.files, "boot.py")
+    )
+    await settled()
+    assert board.files["/code.py"] == b"saved on the way out\n"
+    assert app.session.document.name == "boot.py"
+    assert app.editor_screen.editor.value == "# boot\n"
+
+
+async def test_opening_another_file_can_discard(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "thrown away\n")
+    app.editor_screen.back._impl.simulate_press()
+    app.main_window._impl.dialog_responses = {"QuestionDialog": [False]}
+    app.files_screen.files._impl.simulate_selection(
+        index_of(app.files_screen.files, "boot.py")
+    )
+    await settled()
+    assert board.files["/code.py"] == b"print('hi')\n"
+    assert app.session.document.name == "boot.py"
+
+
+async def test_disconnect_with_a_dirty_document_asks_to_save(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "before leaving\n")
+    app.editor_screen.back._impl.simulate_press()
+    app.main_window._impl.dialog_responses = {"QuestionDialog": [True]}
+    app.files_screen.disconnect_button._impl.simulate_press()
+    await settled()
+    assert board.files["/code.py"] == b"before leaving\n"
+    assert app.main_window.content is app.connect_screen.widget
+    assert app.session.document is None
+
+
+async def test_quitting_clean_needs_no_prompt(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    assert await PyScribBLE.on_exit(app) is True
+
+
+async def test_quitting_dirty_asks_and_saves(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "last words\n")
+    app.main_window._impl.dialog_responses = {"QuestionDialog": [True]}
+    assert await PyScribBLE.on_exit(app) is True
+    assert board.files["/code.py"] == b"last words\n"
+
+
+async def test_quitting_dirty_can_discard(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "gone\n")
+    app.main_window._impl.dialog_responses = {"QuestionDialog": [False]}
+    assert await PyScribBLE.on_exit(app) is True
+    assert board.files["/code.py"] == b"print('hi')\n"
+
+
+async def test_quitting_dirty_while_disconnected_offers_discard_only(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "offline\n")
+    app.session.transport.reconnect = _refuse
+    board.drop()
+    await settled()
+    app.main_window._impl.dialog_responses = {"ConfirmDialog": [False, True]}
+    assert await PyScribBLE.on_exit(app) is False
+    assert await PyScribBLE.on_exit(app) is True
+
+
+async def test_failed_save_on_quit_keeps_the_app_open(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "cannot write\n")
+    board.read_only = True
+    app.main_window._impl.dialog_responses = {"QuestionDialog": [True]}
+    assert await PyScribBLE.on_exit(app) is False
+    assert app.editor_screen.status.text == messages.READ_ONLY
+
+
+async def test_read_only_save_keeps_dirty_and_explains(make_app, settled):
+    board, app = await open_code_py(make_app, settled, read_only=True)
+    type_text(app, "nope\n")
+    app.editor_screen.save_button._impl.simulate_press()
+    await settled()
+    assert app.editor_screen.status.text == messages.READ_ONLY
+    assert app.session.document.dirty is True
+    assert app.editor_screen.save_button.enabled is True
+
+
+async def test_drop_while_editing_shows_reconnecting_then_recovers(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "mid-edit\n")
+    seen = []
+    original = app.editor_screen.render
+
+    def spy():
+        original()
+        seen.append(app.editor_screen.status.text)
+
+    app.editor_screen.render = spy
+    board.drop()
+    await settled()
+    assert "Reconnecting to CIRCUITPY…" in seen
+    assert app.main_window.content is app.editor_screen.widget
+    assert app.editor_screen.status.text == "Unsaved changes"
+    assert app.editor_screen.save_button.enabled is True
+
+
+async def test_lost_connection_keeps_edits_through_a_manual_reconnect(
+    make_app, settled
+):
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "survives\n")
+    real_reconnect = app.session.transport.reconnect
+    app.session.transport.reconnect = _refuse
+    board.drop()
+    await settled()
+    assert app.main_window.content is app.connect_screen.widget
+    app.session.transport.reconnect = real_reconnect
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    assert app.main_window.content is app.files_screen.widget
+    assert subtitles(app.files_screen.files)[0] == "Unsaved changes"
+    app.files_screen.files._impl.simulate_selection(0)
+    await settled()
+    assert app.editor_screen.editor.value == "survives\n"
+    app.editor_screen.save_button._impl.simulate_press()
+    await settled()
+    assert board.files["/code.py"] == b"survives\n"
+
+
+async def test_connecting_to_a_different_board_with_edits_asks_to_discard(
+    make_app, settled
+):
+    from pyscribble.ble.fake import FakeBoard, FakeTransport
+
+    board, app = await open_code_py(make_app, settled)
+    type_text(app, "edits\n")
+    app.session.transport.reconnect = _refuse
+    board.drop()
+    await settled()
+    other = FakeBoard(
+        {"/code.py": b"other board\n"}, name="OTHER", device_id="fake-board-0002"
+    )
+    app.session.transport = FakeTransport(other)
+    app.session.start_scanning()
+    await settled()
+    app.main_window._impl.dialog_responses = {"ConfirmDialog": [False, True]}
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    assert app.session.document is not None  # cancelled: edits kept
+    app.connect_screen.boards._impl.simulate_selection(0)
+    await settled()
+    assert app.session.document is None
+    assert app.session.state is SessionState.CONNECTED

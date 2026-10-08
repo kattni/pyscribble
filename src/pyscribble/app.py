@@ -17,6 +17,7 @@ from pyscribble.protocol.client import FileNotFound
 from pyscribble.session import BoardSession, SessionState
 from pyscribble.ui import messages
 from pyscribble.ui.connect import ConnectScreen
+from pyscribble.ui.editor import EditorScreen
 from pyscribble.ui.files import FilesScreen
 
 log = logging.getLogger(__name__)
@@ -75,6 +76,23 @@ class PyScribBLE(toga.App):
         self.main_window = toga.MainWindow(title=self.formal_name, size=WINDOW_SIZE)
         self.connect_screen = ConnectScreen(self, self.session)
         self.files_screen = FilesScreen(self, self.session)
+        self.editor_screen = EditorScreen(self, self.session)
+        self.commands.add(
+            toga.Command(
+                self.on_save_command,
+                text="Save",
+                shortcut=toga.Key.MOD_1 + "s",
+                group=toga.Group.FILE,
+                order=10,
+            ),
+            toga.Command(
+                self.on_reload_command,
+                text="Reload from Board",
+                shortcut=toga.Key.MOD_1 + "r",
+                group=toga.Group.FILE,
+                order=20,
+            ),
+        )
         self.current_screen = None
         self.show_screen(self.connect_screen)
         self.session.subscribe(self._route)
@@ -136,21 +154,74 @@ class PyScribBLE(toga.App):
             self._starting = False
 
     async def open_file(self, name: str) -> None:
+        document = self.session.document
+        if document is not None and document.name == name:
+            self.show_screen(self.editor_screen)  # never re-read an open file
+            return
+        if not await self.resolve_unsaved_changes():
+            return
         try:
             await self.session.open_file(name)
         except FileNotFound as exc:
             self.files_screen.show_problem(exc, name=name)
             await self.session.refresh_files()
+            return
         except Exception as exc:
             if not messages.is_known(exc):
                 await self.report_unexpected(exc)
                 return
             log.warning("opening %s failed: %s", name, exc)
             self.files_screen.show_problem(exc, name=name)
+            return
+        self.editor_screen.load(self.session.document)
+        self.show_screen(self.editor_screen)
 
     async def disconnect(self) -> None:
+        if not await self.resolve_unsaved_changes():
+            return
         await self.session.disconnect()
         self.session.start_scanning()
+
+    async def resolve_unsaved_changes(self) -> bool:
+        """Ask about a dirty document. True means proceed; False means stay put."""
+        document = self.session.document
+        if document is None or not document.dirty:
+            return True
+        if self.session.state is not SessionState.CONNECTED:
+            return await self.main_window.dialog(
+                toga.ConfirmDialog(
+                    "Unsaved changes",
+                    f"Discard unsaved changes to {document.name}? The board is not connected.",
+                )
+            )
+        wants_save = await self.main_window.dialog(
+            toga.QuestionDialog("Unsaved changes", f"Save changes to {document.name}?")
+        )
+        if not wants_save:
+            self.session.close_document()
+            return True
+        if not await self.editor_screen.save():
+            self.show_screen(self.editor_screen)
+            return False
+        return True
+
+    async def on_exit(self) -> bool:
+        document = self.session.document
+        if document is None or not document.dirty:
+            return True
+        if self.session.state is not SessionState.CONNECTED:
+            return await self.main_window.dialog(
+                toga.ConfirmDialog(
+                    "Unsaved changes",
+                    f"Discard unsaved changes to {document.name} and quit?",
+                )
+            )
+        wants_save = await self.main_window.dialog(
+            toga.QuestionDialog("Unsaved changes", f"Save changes to {document.name}?")
+        )
+        if not wants_save:
+            return True
+        return await self.editor_screen.save()
 
     async def report_unexpected(self, exc: BaseException) -> None:
         """The spec's last row: anything unexpected goes to an error dialog, and the log."""
@@ -158,6 +229,14 @@ class PyScribBLE(toga.App):
         await self.main_window.dialog(
             toga.ErrorDialog("Something went wrong", str(exc) or type(exc).__name__)
         )
+
+    async def on_save_command(self, command, **kwargs) -> None:
+        if self.current_screen is self.editor_screen:
+            await self.editor_screen.save()
+
+    async def on_reload_command(self, command, **kwargs) -> None:
+        if self.current_screen is self.editor_screen:
+            await self.editor_screen.reload()
 
 
 def main():
