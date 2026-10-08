@@ -127,8 +127,10 @@ class _CentralDelegate(NSObject, protocols=[CBCentralManagerDelegate]):
     ) -> None:
         local_name = advertisementData.objectForKey("kCBAdvDataLocalName")
         name = None if local_name is None else str(local_name)
+        advertised = advertisementData.objectForKey("kCBAdvDataServiceUUIDs")
+        services = frozenset(_uuid_from_cb(cbuuid) for cbuuid in advertised or [])
         self.transport._post(
-            self.transport._discovered, peripheral, name, int(rssi.intValue)
+            self.transport._discovered, peripheral, name, int(rssi.intValue), services
         )
 
     @objc_method
@@ -238,24 +240,28 @@ class CoreBluetoothTransport:
 
     # --- scanning ---
 
-    def start_scan(self, service: UUID, on_found: Callable[[Device], None]) -> None:
+    def start_scan(self, on_found: Callable[[Device], None]) -> None:
+        # Unfiltered on purpose: a bonded CircuitPython board advertises its name
+        # only, with no service UUIDs, so a service filter would never see it.
         self._on_found = on_found
-        self._manager.scanForPeripheralsWithServices(
-            NSArray.arrayWithObject(_cbuuid(service)), options=None
-        )
+        self._manager.scanForPeripheralsWithServices(None, options=None)
 
     def stop_scan(self) -> None:
         self._on_found = None
         self._manager.stopScan()
 
-    def _discovered(self, peripheral, name: str | None, rssi: int) -> None:
+    def _discovered(
+        self, peripheral, name: str | None, rssi: int, services: frozenset[UUID]
+    ) -> None:
         identifier = str(peripheral.identifier.UUIDString)
         self._peripherals[identifier] = peripheral
         if name is None and peripheral.name is not None:
             name = str(peripheral.name)
         self._names[identifier] = name
         if self._on_found is not None:
-            self._on_found(Device(id=identifier, name=name, rssi=rssi))
+            self._on_found(
+                Device(id=identifier, name=name, rssi=rssi, services=services)
+            )
 
     # --- connecting ---
 

@@ -16,7 +16,7 @@ from pyscribble.protocol.client import (
     TransferTimeout,
     UnsupportedVersion,
 )
-from pyscribble.protocol.filetransfer import WriteRequest
+from pyscribble.protocol.filetransfer import SERVICE_UUID, WriteRequest
 from pyscribble.session import (
     BoardSession,
     DroppedConnection,
@@ -545,3 +545,25 @@ async def test_cancel_idle_autosave_stops_the_pending_write(tmp_path):
     sleep.fire()
     await settle()
     assert board.files["/code.py"] == b"print('hi')\n"
+
+
+async def test_scanning_keeps_circuitpython_boards_and_drops_the_rest(tmp_path):
+    save(
+        tmp_path / "last_board.json",
+        RememberedBoard(id="remembered-id", name="Renamed"),
+    )
+    board, session, _, _ = make(tmp_path, advertises=False)
+    session.start_scanning()
+    await settle()
+    session._on_found(
+        Device(id="a", name="Anything", rssi=-40, services=frozenset({SERVICE_UUID}))
+    )
+    session._on_found(
+        Device(id="b", name="CIRCUITPY5919", rssi=-40, services=frozenset())
+    )
+    session._on_found(
+        Device(id="remembered-id", name="Renamed", rssi=-40, services=frozenset())
+    )
+    session._on_found(Device(id="c", name="Keyboard", rssi=-40, services=frozenset()))
+    session._on_found(Device(id="d", name=None, rssi=-40, services=frozenset()))
+    assert [device.id for device in session.boards] == ["a", "b", "remembered-id"]

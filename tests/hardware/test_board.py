@@ -21,7 +21,6 @@ import pytest
 from pyscribble.ble.transport import Disconnected
 from pyscribble.constants import CONNECT_TIMEOUT, PAIRING_TIMEOUT
 from pyscribble.protocol.client import FileNotFound, FileTransferClient
-from pyscribble.protocol.filetransfer import SERVICE_UUID
 
 pytestmark = pytest.mark.hardware
 
@@ -44,7 +43,7 @@ async def find_board(transport, name: str):
         if device.name == name and not found.done():
             found.set_result(device)
 
-    transport.start_scan(SERVICE_UUID, on_found)
+    transport.start_scan(on_found)
     try:
         return await asyncio.wait_for(found, SCAN_TIMEOUT)
     except TimeoutError:

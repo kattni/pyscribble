@@ -18,6 +18,8 @@ class Device:
     """Platform identifier: the CBPeripheral identifier on Apple platforms."""
     name: str | None
     rssi: int
+    services: frozenset[UUID] = frozenset()
+    """Service UUIDs in the advertisement. A bonded CircuitPython board advertises none."""
 
 
 class BluetoothError(Exception):
@@ -77,7 +79,9 @@ class Transport(Protocol):
         """Return once Bluetooth is on and authorized; raise BluetoothOff or BluetoothUnauthorized."""
         ...
 
-    def start_scan(self, service: UUID, on_found: FoundCallback) -> None: ...
+    def start_scan(self, on_found: FoundCallback) -> None:
+        """Report every advertising device; the caller decides which are boards."""
+        ...
 
     def stop_scan(self) -> None: ...
 

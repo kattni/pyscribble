@@ -70,6 +70,7 @@ class FakeBoard:
         refuse_pairing: bool = False,
         bluetooth_state: str = "on",
         advertises: bool = True,
+        advertises_service: bool = True,  # False models a bonded board: name only
         silent: bool = False,
         drop_after_requests: int | None = None,
     ):
@@ -86,6 +87,7 @@ class FakeBoard:
         self.refuse_pairing = refuse_pairing
         self.bluetooth_state = bluetooth_state
         self.advertises = advertises
+        self.advertises_service = advertises_service
         self.silent = silent
         self.drop_after_requests = drop_after_requests
         self.requests: list = []
@@ -217,11 +219,22 @@ class FakeTransport:
     async def wait_ready(self) -> None:
         self._check_power()
 
-    def start_scan(self, service: UUID, on_found: Callable[[Device], None]) -> None:
+    def start_scan(self, on_found: Callable[[Device], None]) -> None:
         self.scanning = True
         self.scan_count += 1
-        if self.board.advertises and service == SERVICE_UUID:
-            asyncio.get_running_loop().call_soon(on_found, self.board.device)
+        if self.board.advertises:
+            services = (
+                frozenset({SERVICE_UUID})
+                if self.board.advertises_service
+                else frozenset()
+            )
+            advertised = Device(
+                id=self.board.device.id,
+                name=self.board.device.name,
+                rssi=self.board.device.rssi,
+                services=services,
+            )
+            asyncio.get_running_loop().call_soon(on_found, advertised)
 
     def stop_scan(self) -> None:
         self.scanning = False

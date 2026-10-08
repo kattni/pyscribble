@@ -24,7 +24,6 @@ from bleak.exc import BleakError
 from pyscribble.ble.transport import ConnectTimeout, Device, Disconnected, PairingFailed
 from pyscribble.constants import CONNECT_TIMEOUT, PAIRING_TIMEOUT
 from pyscribble.protocol.client import FileTransferClient
-from pyscribble.protocol.filetransfer import SERVICE_UUID
 
 SCAN_TIMEOUT = 15.0
 
@@ -38,7 +37,7 @@ class BleakTransport:
     async def wait_ready(self) -> None:
         return  # bleak raises from start_scan or connect if the adapter is unusable
 
-    def start_scan(self, service: UUID, on_found: Callable[[Device], None]) -> None:
+    def start_scan(self, on_found: Callable[[Device], None]) -> None:
         def detected(ble_device, advertisement):
             self._devices[ble_device.address] = ble_device
             on_found(
@@ -46,10 +45,13 @@ class BleakTransport:
                     id=ble_device.address,
                     name=advertisement.local_name or ble_device.name,
                     rssi=advertisement.rssi,
+                    services=frozenset(UUID(u) for u in advertisement.service_uuids),
                 )
             )
 
-        self._scanner = BleakScanner(detected, service_uuids=[str(service)])
+        self._scanner = BleakScanner(
+            detected
+        )  # unfiltered: a bonded board advertises no services
         self._spawn(self._scanner.start())
 
     def stop_scan(self) -> None:
@@ -159,7 +161,7 @@ async def find_board(transport, name: str, timeout: float = SCAN_TIMEOUT) -> Dev
         if device.name == name and not found.done():
             found.set_result(device)
 
-    transport.start_scan(SERVICE_UUID, on_found)
+    transport.start_scan(on_found)
     try:
         return await asyncio.wait_for(found, timeout)
     finally:

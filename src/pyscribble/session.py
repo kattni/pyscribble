@@ -162,7 +162,7 @@ class BoardSession:
         self._scanning = True
         self._set_state(SessionState.SCANNING)
         self._emit("boards_changed", self.boards)
-        self.transport.start_scan(SERVICE_UUID, self._on_found)
+        self.transport.start_scan(self._on_found)
 
     def stop_scanning(self) -> None:
         self._stop_scan()
@@ -174,9 +174,18 @@ class BoardSession:
             self._scanning = False
             self.transport.stop_scan()
 
+    def _is_board(self, device: Device) -> bool:
+        """A CircuitPython board advertises the file transfer service only while it
+        accepts a new bond; afterwards it advertises its name alone."""
+        if SERVICE_UUID in device.services:
+            return True
+        if device.name and device.name.upper().startswith("CIRCUITPY"):
+            return True
+        return self.remembered is not None and device.id == self.remembered.id
+
     def _on_found(self, device: Device) -> None:
-        if not self._scanning:
-            return  # a discovery that arrived after the scan stopped
+        if not self._scanning or not self._is_board(device):
+            return  # a discovery after the scan stopped, or not a board
         for index, known in enumerate(self.boards):
             if known.id == device.id:
                 self.boards[index] = device

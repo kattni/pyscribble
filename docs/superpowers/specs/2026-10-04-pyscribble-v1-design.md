@@ -40,7 +40,7 @@ A serial console with REPL access over the board's CircuitPython service. Toga h
 
 Verified during design. Sources are linked.
 
-**CircuitPython BLE workflow** ([docs](https://docs.circuitpython.org/en/latest/docs/workflows.html)). The board advertises the file transfer service `0xFEBB`. A new device can bond only when the user presses reset during the fast blue blink after startup, and the board then advertises at reduced power, so the phone must be close. Once bonded, the board advertises with a rotating address that only bonded devices can resolve. `CIRCUITPY_BLE_NAME` in settings.toml sets the advertised name. The board also exposes a CircuitPython service whose TX and RX characteristics behave like the Nordic UART Service and carry the REPL; the stretch goal uses them.
+**CircuitPython BLE workflow** ([docs](https://docs.circuitpython.org/en/latest/docs/workflows.html)). The board advertises the file transfer service `0xFEBB`. A new device can bond only when the user presses reset during the fast blue blink after startup, and the board then advertises at reduced power, so the phone must be close. Once bonded, the board advertises with a rotating address that only bonded devices can resolve. `CIRCUITPY_BLE_NAME` in settings.toml sets the advertised name; the default is `CIRCUITPY` followed by four hex characters. Verified on CircuitPython 10.3.1: once bonded, the board advertises its name only, with no service UUIDs; the file transfer service appears in the advertisement only during the bonding window. Scans therefore run unfiltered, and the session treats a device as a board when it advertises the service, or its name starts with `CIRCUITPY`, or it is the remembered board. The board also exposes a CircuitPython service whose TX and RX characteristics behave like the Nordic UART Service and carry the REPL; the stretch goal uses them.
 
 **BLE file transfer protocol, version 4** ([spec](https://github.com/adafruit/Adafruit_CircuitPython_BLE_File_Transfer)). Service `0xFEBB`. Version characteristic `ADAF0100-4669-6C65-5472-616E73666572`, a little-endian u32. Transfer characteristic `ADAF0200-4669-6C65-5472-616E73666572`, write-without-response and notify. All integers are little-endian. Paths are UTF-8, absolute, and unterminated; their lengths travel separately. Status codes: `0x01` OK, `0x02` error, `0x05` read-only filesystem.
 
@@ -128,10 +128,11 @@ class Device:
     id: str            # platform identifier; CBPeripheral.identifier on Apple platforms
     name: str | None
     rssi: int
+    services: frozenset[UUID] = frozenset()  # advertised; empty for a bonded board
 
 class Transport(Protocol):
     async def wait_ready(self) -> None: ...
-    def start_scan(self, service: UUID, on_found: Callable[[Device], None]) -> None: ...
+    def start_scan(self, on_found: Callable[[Device], None]) -> None: ...  # unfiltered
     def stop_scan(self) -> None: ...
     async def connect(self, device: Device, timeout: float) -> Connection: ...
     async def reconnect(self, device_id: str, timeout: float) -> Connection: ...

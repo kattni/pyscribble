@@ -138,18 +138,37 @@ async def test_wait_ready_reports_bluetooth_state():
         await FakeTransport(board(bluetooth_state="unauthorized")).wait_ready()
 
 
-async def test_scan_finds_the_board_only_for_its_service():
+async def test_scan_reports_the_board_with_its_advertised_services():
     b = board()
     transport = FakeTransport(b)
     found = []
-    transport.start_scan(SERVICE_UUID, found.append)
+    transport.start_scan(found.append)
     await settle()
-    assert found == [Device(id="fake-board-0001", name="CIRCUITPY", rssi=-50)]
+    assert found == [
+        Device(
+            id="fake-board-0001",
+            name="CIRCUITPY",
+            rssi=-50,
+            services=frozenset({SERVICE_UUID}),
+        )
+    ]
     transport.stop_scan()
     assert transport.scanning is False
-    quiet = FakeTransport(board(advertises=False))
-    found.clear()
-    quiet.start_scan(SERVICE_UUID, found.append)
+
+
+async def test_a_bonded_board_advertises_its_name_but_no_services():
+    quiet = FakeTransport(board(advertises_service=False))
+    found = []
+    quiet.start_scan(found.append)
+    await settle()
+    assert found == [
+        Device(id="fake-board-0001", name="CIRCUITPY", rssi=-50, services=frozenset())
+    ]
+
+
+async def test_a_silent_board_is_not_found():
+    found = []
+    FakeTransport(board(advertises=False)).start_scan(found.append)
     await settle()
     assert found == []
 
