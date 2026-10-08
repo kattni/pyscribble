@@ -3,8 +3,14 @@
 These are the spec's starting values, not promises. Tune them here and nowhere else.
 """
 
-READ_CHUNK_SIZE = 512
-"""Bytes requested per read packet."""
+READ_CHUNK_SIZE = 490
+"""Bytes requested per read packet.
+
+The board's transfer characteristic is a packet buffer with a 512-byte maximum
+packet, and a reply larger than that loses its tail (measured on CircuitPython
+10.3.1: a 512-byte chunk arrived as 16 + 496 bytes and then nothing). The chunk
+plus the 16-byte read header must fit in 512; 490 is what Adafruit's own client uses.
+"""
 
 PACKET_TIMEOUT = 10.0
 """Seconds for one packet exchange on the transfer characteristic."""

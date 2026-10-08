@@ -105,7 +105,7 @@ Nothing above `ble/` imports Rubicon or inspects the platform. `app.py` selects 
 
 | Constant | Initial value | Used for |
 |---|---|---|
-| `READ_CHUNK_SIZE` | 512 bytes | Chunk requested per read packet |
+| `READ_CHUNK_SIZE` | 490 bytes | Chunk requested per read packet; chunk plus 16-byte header must fit the board's 512-byte packet buffer (a 512-byte chunk lost its tail on hardware) |
 | `PACKET_TIMEOUT` | 10 s | One packet exchange on the transfer characteristic |
 | `PAIRING_TIMEOUT` | 60 s | `client.start()`, which may wait on the system pairing prompt |
 | `CONNECT_TIMEOUT` | 15 s | `transport.connect` |
