@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import warnings
 from dataclasses import dataclass
 
 import pytest
@@ -69,17 +70,50 @@ async def board(board_name, make_transport):
     await transport.wait_ready()
     device = await find_board(transport, board_name)
     connection = await transport.connect(device, CONNECT_TIMEOUT)
-    client = FileTransferClient(connection)
-    await asyncio.wait_for(client.start(), PAIRING_TIMEOUT)
-    handle = Board(transport, device, connection, client)
-    yield handle
+    handle = Board(transport, device, connection, FileTransferClient(connection))
+    try:
+        await asyncio.wait_for(handle.client.start(), PAIRING_TIMEOUT)
+    except BaseException:
+        await _close_quietly(handle.connection)  # never leave a half-open link behind
+        raise
+    try:
+        yield handle
+    finally:
+        await _remove_scratch(handle)
+        await _close_quietly(handle.connection)
+
+
+async def _remove_scratch(handle: Board) -> None:
+    """Delete the scratch file, reconnecting once if the link dropped. Never raises."""
     try:
         await handle.client.delete_file(SCRATCH)
-    except FileNotFound, Disconnected:
-        pass
-    try:
-        await handle.connection.disconnect()
+        return
+    except FileNotFound:
+        return
     except Disconnected:
+        pass
+    except Exception as exc:
+        warnings.warn(f"could not remove {SCRATCH} from the board: {exc}", stacklevel=1)
+        return
+    try:
+        handle.connection = await handle.transport.reconnect(
+            handle.device.id, CONNECT_TIMEOUT
+        )
+        handle.client = FileTransferClient(handle.connection)
+        await asyncio.wait_for(handle.client.start(), PAIRING_TIMEOUT)
+        await handle.client.delete_file(SCRATCH)
+    except FileNotFound:
+        pass
+    except Exception as exc:
+        warnings.warn(
+            f"could not remove {SCRATCH} after the link dropped: {exc}", stacklevel=1
+        )
+
+
+async def _close_quietly(connection) -> None:
+    try:
+        await connection.disconnect()
+    except Exception:
         pass
 
 
@@ -146,9 +180,9 @@ async def test_8_connection_survives_the_boards_auto_reload(board):
 
 async def test_9_reconnect_by_remembered_identifier(board):
     await board.connection.disconnect()
-    connection = await board.transport.reconnect(board.device.id, CONNECT_TIMEOUT)
-    client = FileTransferClient(connection)
-    await asyncio.wait_for(client.start(), PAIRING_TIMEOUT)
-    assert client.version >= 4
-    board.connection = connection  # the fixture cleans up through these
-    board.client = client
+    board.connection = await board.transport.reconnect(board.device.id, CONNECT_TIMEOUT)
+    board.client = FileTransferClient(
+        board.connection
+    )  # the fixture cleans up through these
+    await asyncio.wait_for(board.client.start(), PAIRING_TIMEOUT)
+    assert board.client.version >= 4
