@@ -19,6 +19,7 @@ from pyscribble.protocol.client import (
 from pyscribble.protocol.filetransfer import SERVICE_UUID, WriteRequest
 from pyscribble.session import (
     BoardSession,
+    ConsoleReader,
     DroppedConnection,
     NotTextFile,
     SessionState,
@@ -586,3 +587,69 @@ async def test_drop_while_bluetooth_is_off_ends_disconnected_without_scanning(tm
     assert isinstance(session.last_error, BluetoothOff)
     assert session.transport.scan_count == scans  # scanning cannot help while it is off
     assert session.document.text == "kept\n"
+
+
+# --- the serial console ---------------------------------------------------------
+
+
+async def test_attach_subscribes_to_the_console_before_the_listing(tmp_path):
+    board, session, _, events = await connected(tmp_path)
+    assert board.console_subscribed
+    assert board.console_subscribed_at == 0  # before the first request, the listing
+    reader = next(payload for event, payload in events if event == "console_attached")
+    assert reader is session.console_reader
+    assert isinstance(reader, asyncio.StreamReader)
+    board.console(b"hi\n")
+    await settle()
+    assert await reader.read(10) == b"hi\n"
+
+
+async def test_a_drop_ends_the_console_reader_and_the_reconnect_brings_a_new_one(
+    tmp_path,
+):
+    board, session, _, events = await connected(tmp_path)
+    reader = session.console_reader
+    board.drop()
+    await settle()
+    assert await asyncio.wait_for(reader.read(), 1) == b""
+    assert session.state is SessionState.CONNECTED
+    assert session.console_reader is not None
+    assert session.console_reader is not reader
+    assert sum(1 for event, _ in events if event == "console_attached") == 2
+    assert any(event == "link_lost" for event, _ in events)
+
+
+async def test_disconnect_ends_the_console_reader_without_a_lost_event(tmp_path):
+    board, session, _, events = await connected(tmp_path)
+    reader = session.console_reader
+    await session.disconnect()
+    assert await asyncio.wait_for(reader.read(), 1) == b""
+    assert session.console_reader is None
+    assert not any(event == "link_lost" for event, _ in events)
+
+
+async def test_a_board_without_a_console_still_connects(tmp_path):
+    board, session, _, events = make(tmp_path, serial=False)
+    await session.connect(board.device)
+    assert session.state is SessionState.CONNECTED
+    assert [entry.name for entry in session.files][0] == "code.py"
+    assert session.console_reader is None
+    assert not any(event == "console_attached" for event, _ in events)
+
+
+async def test_late_bytes_after_the_end_are_ignored(tmp_path):
+    reader = ConsoleReader()
+    reader.feed(b"early")
+    reader.end()
+    reader.feed(b"late")  # a notification can trail the disconnect that ended the link
+    assert await reader.read(100) == b"early"
+    assert await reader.read(100) == b""
+
+
+async def test_connected_board_id_follows_the_link(tmp_path):
+    board, session, _, _ = make(tmp_path)
+    assert session.connected_board_id is None
+    await session.connect(board.device)
+    assert session.connected_board_id == board.device.id
+    await session.disconnect()
+    assert session.connected_board_id is None

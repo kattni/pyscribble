@@ -34,6 +34,7 @@ from pyscribble.document import Document
 from pyscribble.preferences import RememberedBoard
 from pyscribble.protocol.client import Entry, FileTransferClient, FileTransferError
 from pyscribble.protocol.filetransfer import SERVICE_UUID
+from pyscribble.protocol.serial import TX_CHARACTERISTIC
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +63,27 @@ class DroppedConnection(Exception):
     def __init__(self, name: str):
         super().__init__(name)
         self.name = name
+
+
+class ConsoleReader(asyncio.StreamReader):
+    """The board's serial output as a stream.
+
+    Bytes after ``end()`` are ignored: a notification can trail the disconnect that
+    closed the link, and a plain StreamReader would raise on it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ended = False
+
+    def feed(self, data: bytes) -> None:
+        if not self.ended:
+            self.feed_data(data)
+
+    def end(self) -> None:
+        if not self.ended:
+            self.ended = True
+            self.feed_eof()
 
 
 def is_editable(entry: Entry) -> bool:
@@ -105,6 +127,7 @@ class BoardSession:
         self.last_error: Exception | None = None
         self.connection: Connection | None = None
         self.client: FileTransferClient | None = None
+        self.console_reader: ConsoleReader | None = None
         self._connected_device: Device | None = None
         self._document_board_id: str | None = None
         self._listeners: list[Listener] = []
@@ -135,6 +158,10 @@ class BoardSession:
         if self.remembered is not None and self.remembered.name:
             return self.remembered.name
         return "your board"
+
+    @property
+    def connected_board_id(self) -> str | None:
+        return self._connected_device.id if self._connected_device else None
 
     # --- launch and scanning ---
 
@@ -235,6 +262,7 @@ class BoardSession:
                 raise PairingFailed(
                     "no answer to the pairing request in time"
                 ) from None
+            reader = await self._subscribe_console(connection)
             entries = await client.listdir("/")
         except BaseException:
             # Also on cancellation: a half-open link must never be left behind.
@@ -254,8 +282,27 @@ class BoardSession:
         except OSError as exc:
             log.warning("could not remember the board: %s", exc)
         self.files = _editable(entries)
+        self.console_reader = reader
         self._set_state(SessionState.CONNECTED)
         self._emit("files_changed", self.files)
+        if reader is not None:
+            self._emit("console_attached", reader)
+
+    async def _subscribe_console(self, connection: Connection) -> ConsoleReader | None:
+        """Subscribe to the board's serial output. Best effort: a board without the
+        CircuitPython service still connects and edits."""
+        reader = ConsoleReader()
+        try:
+            await connection.subscribe(TX_CHARACTERISTIC, reader.feed)
+        except Exception as exc:
+            log.warning("no serial console from this board: %s", exc)
+            return None
+        return reader
+
+    def _end_console(self) -> None:
+        reader, self.console_reader = self.console_reader, None
+        if reader is not None:
+            reader.end()
 
     async def _close(self, connection: Connection) -> None:
         try:
@@ -268,6 +315,7 @@ class BoardSession:
         await self.settle_save()
         self.close_document()
         connection, self.connection, self.client = self.connection, None, None
+        self._end_console()
         self._connected_device = None
         self.files = []
         if connection is not None:
@@ -282,6 +330,8 @@ class BoardSession:
         log.warning("connection dropped: %s", error)
         self.connection = None
         self.client = None
+        self._end_console()
+        self._emit("link_lost", error)
         self._finish_save()
         self._cancel_idle_timer()
         self._connect_task = asyncio.get_running_loop().create_task(self._recover())
@@ -289,6 +339,8 @@ class BoardSession:
     async def _abandon_link(self) -> None:
         """Drop a link whose stream can no longer be trusted, then reconnect quietly."""
         connection, self.connection, self.client = self.connection, None, None
+        self._end_console()
+        self._emit("link_lost", None)
         self._finish_save()
         self._cancel_idle_timer()
         if connection is not None:
