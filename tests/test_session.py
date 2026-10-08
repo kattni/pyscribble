@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from pyscribble.ble.fake import FakeBoard, FakeTransport
+from pyscribble.ble.fake import FakeBoard, FakeConnection, FakeTransport
 from pyscribble.ble.transport import (
     BluetoothOff,
     ConnectTimeout,
@@ -407,3 +407,129 @@ async def test_timeout_abandons_the_link_and_reconnects(tmp_path):
     )  # the untrusted link was closed, a fresh one opened
     await session.save()
     assert board.files["/code.py"] == b"kept through a timeout\n"
+
+
+async def test_save_waits_for_the_save_in_flight_then_saves_the_newest_text(tmp_path):
+    board, session, _, _ = await connected(tmp_path, free_space=4)
+    await session.open_file("code.py")
+    session.update_text("first\n")
+    first = asyncio.get_running_loop().create_task(session.save())
+    await asyncio.sleep(0)
+    assert session.saving is True
+    session.update_text("second\n")
+    await session.save()  # must wait for the first save, then write the newer text
+    await first
+    assert board.files["/code.py"] == b"second\n"
+    assert session.document.dirty is False and session.saving is False
+
+
+async def test_save_raises_when_not_connected(tmp_path):
+    board, session, _, _ = await connected(tmp_path)
+    await session.open_file("code.py")
+    session.update_text("edited while connected\n")
+
+    async def failing_reconnect(device_id, timeout):
+        raise ConnectTimeout(device_id)
+
+    session.transport.reconnect = failing_reconnect
+    board.drop()
+    await settle()
+    assert session.state is SessionState.SCANNING
+    with pytest.raises(Disconnected):
+        await session.save()
+    assert session.document.text == "edited while connected\n"
+
+
+async def test_save_on_a_clean_document_writes_nothing(tmp_path):
+    board, session, _, _ = await connected(tmp_path)
+    await session.open_file("code.py")
+    before = len(board.requests)
+    await session.save()
+    assert len(board.requests) == before
+
+
+async def test_connecting_to_a_different_board_closes_a_clean_document(tmp_path):
+    board, session, _, _ = await connected(tmp_path)
+    await session.open_file("code.py")
+
+    async def failing_reconnect(device_id, timeout):
+        raise ConnectTimeout(device_id)
+
+    session.transport.reconnect = failing_reconnect
+    board.drop()
+    await settle()
+    other = FakeBoard(
+        {"/code.py": b"other board\n"}, name="OTHER", device_id="fake-board-0002"
+    )
+    session.transport = FakeTransport(other)
+    await session.connect(other.device)
+    assert (
+        session.document is None
+    )  # a clean file from board A must not be shown as board B's
+
+
+async def test_settle_save_returns_once_no_save_is_in_flight(tmp_path):
+    board, session, _, _ = await connected(tmp_path, free_space=4)
+    await session.open_file("code.py")
+    session.update_text("slow\n")
+    task = asyncio.get_running_loop().create_task(session.save())
+    await asyncio.sleep(0)
+    assert session.saving is True
+    await session.settle_save()
+    assert session.saving is False
+    await task
+
+
+async def test_cancel_during_pairing_closes_the_link(tmp_path, monkeypatch):
+    save(
+        tmp_path / "last_board.json",
+        RememberedBoard(id="fake-board-0001", name="CIRCUITPY"),
+    )
+    board, session, _, _ = make(tmp_path)
+
+    async def hang(self, characteristic):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(FakeConnection, "read", hang)  # the version read never answers
+    task = asyncio.get_running_loop().create_task(session.start())
+    await settle()
+    assert session.state is SessionState.CONNECTING and board.connections
+    session.cancel_connect()
+    await task
+    await settle()
+    assert session.state is SessionState.SCANNING
+    assert board.connections == []  # the half-open link was closed, not leaked
+
+
+async def test_timeout_during_the_first_listing_fails_the_connect_cleanly(tmp_path):
+    board, session, _, _ = make(tmp_path, silent=True)
+    with pytest.raises(TransferTimeout):
+        await session.connect(board.device)
+    await settle()
+    assert session.state is SessionState.DISCONNECTED
+    assert session.connection is None and session.client is None
+    assert board.connections == []
+    assert session.transport.connect_count == 1  # no recovery was started
+
+
+async def test_drop_during_the_first_listing_is_handled_once(tmp_path):
+    board, session, _, events = make(tmp_path, drop_after_requests=1)
+    with pytest.raises(Disconnected):
+        await session.connect(board.device)
+    await settle()
+    assert session.state is SessionState.DISCONNECTED
+    assert session.transport.connect_count == 1
+    assert not any(event == "error" for event, _ in events)
+
+
+async def test_disconnect_waits_for_a_running_save(tmp_path):
+    board, session, _, _ = await connected(tmp_path, free_space=4)
+    await session.open_file("code.py")
+    session.update_text("written in several packets\n")
+    task = asyncio.get_running_loop().create_task(session.save())
+    await asyncio.sleep(0)
+    assert session.saving is True
+    await session.disconnect()
+    await task
+    assert board.files["/code.py"] == b"written in several packets\n"
+    assert board.connections == []

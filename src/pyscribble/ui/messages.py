@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import textwrap
+
 from pyscribble.ble.transport import (
     BluetoothError,
     BluetoothOff,
@@ -9,7 +11,9 @@ from pyscribble.ble.transport import (
     ConnectTimeout,
     Disconnected,
     PairingFailed,
+    ServiceNotFound,
 )
+from pyscribble.constants import LABEL_WRAP_COLUMNS
 from pyscribble.protocol.client import (
     FileNotFound,
     FileTransferError,
@@ -44,6 +48,8 @@ PAIRING_INSTRUCTIONS = (
     "quickly, press reset again. Keep the board close."
 )
 
+KNOWN_ERRORS = (BluetoothError, FileTransferError, NotTextFile, DroppedConnection)
+
 
 def lost(name: str) -> str:
     return f"Connection to {name} was lost. Your changes are kept."
@@ -61,13 +67,16 @@ def reconnecting(name: str) -> str:
     return f"Reconnecting to {name}…"
 
 
-KNOWN_ERRORS = (
-    BluetoothError,
-    FileTransferError,
-    ProtocolError,
-    NotTextFile,
-    DroppedConnection,
-)
+def wrap(text: str) -> str:
+    """Break a sentence into lines that fit a phone-width window.
+
+    Toga's macOS label never wraps on its own: it widens the window to fit one line.
+    The words stay verbatim; only line breaks are added.
+    """
+    return "\n".join(
+        textwrap.fill(line, LABEL_WRAP_COLUMNS) if line else ""
+        for line in text.split("\n")
+    )
 
 
 def is_known(exc: BaseException) -> bool:
@@ -86,6 +95,8 @@ def describe(exc: BaseException, *, name: str = "") -> str:
             return PAIRING_FAILED
         case ConnectTimeout():
             return CONNECT_FAILED
+        case ServiceNotFound():
+            return OLD_FIRMWARE
         case UnsupportedVersion():
             return OLD_FIRMWARE
         case ReadOnlyFilesystem():
@@ -99,5 +110,9 @@ def describe(exc: BaseException, *, name: str = "") -> str:
         case Disconnected():
             return DISCONNECTED_CHANGES_KEPT
         case TransferTimeout() | ProtocolError():
+            return SOMETHING_WRONG
+        case BluetoothError():
+            return CONNECT_FAILED
+        case FileTransferError():
             return SOMETHING_WRONG
     return str(exc) or type(exc).__name__

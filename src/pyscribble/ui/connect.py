@@ -29,7 +29,9 @@ class ConnectScreen:
         self.choose = toga.Button(
             "Choose a different board", on_press=self.on_choose, margin=12
         )
-        self.instructions = toga.Label(messages.PAIRING_INSTRUCTIONS, margin=12)
+        self.instructions = toga.Label(
+            messages.wrap(messages.PAIRING_INSTRUCTIONS), margin=12
+        )
         self.body = toga.Box(direction=COLUMN, flex=1)
         self.footer = toga.Box(direction=COLUMN)
         self.widget = toga.Box(
@@ -41,12 +43,14 @@ class ConnectScreen:
         self._devices: list[Device] = []
         self._rows: list[dict] = []
         self._refreshing = False
-        self._last_device: Device | None = None
         self._hint_task: asyncio.Task | None = None
         session.subscribe(self.on_session_event)
         self.render()
 
     # --- rendering ---
+
+    def _show(self, text: str) -> None:
+        self.status.text = messages.wrap(text)
 
     def render(self) -> None:
         self.body.clear()
@@ -54,13 +58,15 @@ class ConnectScreen:
         self.progress.stop()
         state = self.session.state
         if state is SessionState.CONNECTING and self.session.reconnecting:
-            self.status.text = messages.reconnecting(self.session.board_name)
+            self._show(messages.reconnecting(self.session.board_name))
             self.body.add(self.status, self.progress, self.choose)
+            self.footer.add(self.instructions)
             self.progress.start()
             return
         if state is SessionState.CONNECTING:
-            self.status.text = self.progress_text
+            self._show(self.progress_text)
             self.body.add(self.status, self.progress)
+            self.footer.add(self.instructions)
             self.progress.start()
             return
         self._devices = list(self.session.boards)
@@ -83,19 +89,19 @@ class ConnectScreen:
                 self._refreshing = False
         if self.message is not None:
             # A problem to explain. While scanning, the list stays so a tap can retry.
-            self.status.text = self.message
+            self._show(self.message)
             self.body.add(self.status)
             self.body.add(self.boards if state is SessionState.SCANNING else self.retry)
             self.footer.add(self.instructions)
         elif self._devices:
-            self.status.text = messages.TAP_TO_CONNECT
+            self._show(messages.TAP_TO_CONNECT)
             self.body.add(self.status, self.boards)
             self.footer.add(self.instructions)
         elif self.hint_due:
-            self.status.text = messages.NO_BOARDS_YET
+            self._show(messages.NO_BOARDS_YET)
             self.body.add(self.status, self.instructions)
         else:
-            self.status.text = messages.LOOKING
+            self._show(messages.LOOKING)
             self.body.add(self.status, self.boards)
             self.footer.add(self.instructions)
 
@@ -147,12 +153,10 @@ class ConnectScreen:
 
     def on_select(self, widget, **kwargs) -> None:
         # Synchronous on purpose: the selection is read before anything else can change it.
+        if self._refreshing:
+            return
         row = widget.selection
-        if (
-            row is None
-            or self._refreshing
-            or self.session.state is not SessionState.SCANNING
-        ):
+        if row is None or self.session.state is not SessionState.SCANNING:
             return
         device = self._devices[widget.data.index(row)]
         self.app.spawn(self.connect_to(device))
@@ -176,22 +180,20 @@ class ConnectScreen:
                 return
             self.session.close_document()
         self.message = None
-        self._last_device = device
         try:
             await self.session.connect(device)
         except Exception as exc:
-            log.warning("connect to %s failed: %s", device.id, exc)
-            self.message = messages.describe(exc)
+            if messages.is_known(exc):
+                log.warning("connect to %s failed: %s", device.id, exc)
+                self.message = messages.describe(exc)
+            else:
+                await self.app.report_unexpected(exc)
+            if self.session.state is SessionState.DISCONNECTED:
+                self.session.start_scanning()  # the list comes back, so a tap can retry
         self.render()
 
     async def on_retry(self, widget, **kwargs) -> None:
         self.message = None
-        if (
-            self._last_device is not None
-            and self.session.state is SessionState.DISCONNECTED
-        ):
-            await self.connect_to(self._last_device)
-            return
         self.render()
         await self.app.start_session()
 

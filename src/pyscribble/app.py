@@ -140,8 +140,8 @@ class PyScribBLE(toga.App):
     # --- session actions shared by screens ---
 
     async def start_session(self) -> None:
-        """Start the session once. Toga calls on_running as soon as the loop runs, and the
-        connect screen's Retry calls this too, so overlapping starts are ignored."""
+        """Start the session once. Toga calls on_running as soon as the loop runs, and
+        the connect screen's Retry calls this too, so overlapping starts are ignored."""
         if self._starting:
             return
         self._starting = True
@@ -150,6 +150,8 @@ class PyScribBLE(toga.App):
         except BluetoothError as exc:
             log.warning("Bluetooth is not usable: %s", exc)
             await self.connect_screen.show_problem(exc)
+        except Exception as exc:
+            await self.report_unexpected(exc)
         finally:
             self._starting = False
 
@@ -183,17 +185,25 @@ class PyScribBLE(toga.App):
         self.session.start_scanning()
 
     async def resolve_unsaved_changes(self) -> bool:
-        """Ask about a dirty document. True means proceed; False means stay put."""
+        """Ask about a dirty document. True means proceed; False means stay put.
+
+        Waits for a save in flight first, so a quit or disconnect never cuts a write
+        short, and treats "Yes" as done only once the text is on the board.
+        """
+        await self.session.settle_save()
         document = self.session.document
         if document is None or not document.dirty:
             return True
         if self.session.state is not SessionState.CONNECTED:
-            return await self.main_window.dialog(
+            discard = await self.main_window.dialog(
                 toga.ConfirmDialog(
                     "Unsaved changes",
                     f"Discard unsaved changes to {document.name}? The board is not connected.",
                 )
             )
+            if discard:
+                self.session.close_document()
+            return discard
         wants_save = await self.main_window.dialog(
             toga.QuestionDialog("Unsaved changes", f"Save changes to {document.name}?")
         )
@@ -201,11 +211,12 @@ class PyScribBLE(toga.App):
             self.session.close_document()
             return True
         if not await self.editor_screen.save():
-            self.show_screen(self.editor_screen)
+            self.show_screen(self.editor_screen)  # the status line there says why
             return False
         return True
 
     async def on_exit(self) -> bool:
+        await self.session.settle_save()
         document = self.session.document
         if document is None or not document.dirty:
             return True
@@ -216,19 +227,7 @@ class PyScribBLE(toga.App):
                     f"Discard unsaved changes to {document.name} and quit?",
                 )
             )
-        wants_save = await self.main_window.dialog(
-            toga.QuestionDialog("Unsaved changes", f"Save changes to {document.name}?")
-        )
-        if not wants_save:
-            return True
-        return await self.editor_screen.save()
-
-    async def report_unexpected(self, exc: BaseException) -> None:
-        """The spec's last row: anything unexpected goes to an error dialog, and the log."""
-        log.error("unexpected error", exc_info=exc)
-        await self.main_window.dialog(
-            toga.ErrorDialog("Something went wrong", str(exc) or type(exc).__name__)
-        )
+        return await self.resolve_unsaved_changes()
 
     async def on_save_command(self, command, **kwargs) -> None:
         if self.current_screen is self.editor_screen:

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+
 import toga
 from toga.constants import COLUMN
 
 from pyscribble.session import BoardSession, SessionState
 from pyscribble.ui import messages
 from pyscribble.ui.topbar import TopBar
+
+log = logging.getLogger(__name__)
 
 
 def format_size(size: int) -> str:
@@ -65,11 +69,20 @@ class FilesScreen:
         self.refresh_button.enabled = not busy
         self.disconnect_button.enabled = not busy
         if self.session.state is SessionState.CONNECTING and self.session.reconnecting:
-            self.status.text = messages.reconnecting(self.session.board_name)
+            self.status.text = messages.wrap(
+                messages.reconnecting(self.session.board_name)
+            )
         else:
-            self.status.text = self.note
+            self.status.text = messages.wrap(self.note)
 
     def on_session_event(self, event: str, payload) -> None:
+        if event == "state_changed" and payload in (
+            SessionState.DISCONNECTED,
+            SessionState.SCANNING,
+        ):
+            self.note = (
+                ""  # a sentence about the old link does not belong to the next one
+            )
         if event in (
             "state_changed",
             "files_changed",
@@ -80,12 +93,10 @@ class FilesScreen:
 
     def on_select(self, widget, **kwargs) -> None:
         # Synchronous on purpose: the selection is read before anything else can change it.
+        if self._refreshing:
+            return
         row = widget.selection
-        if (
-            row is None
-            or self._refreshing
-            or self.session.state is not SessionState.CONNECTED
-        ):
+        if row is None or self.session.state is not SessionState.CONNECTED:
             return
         self.note = ""
         self.app.spawn(self.app.open_file(row.title))
@@ -95,6 +106,10 @@ class FilesScreen:
         try:
             await self.session.refresh_files()
         except Exception as exc:
+            if not messages.is_known(exc):
+                await self.app.report_unexpected(exc)
+                return
+            log.warning("refresh failed: %s", exc)
             self.note = messages.describe(exc)
             self.render()
 

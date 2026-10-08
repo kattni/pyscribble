@@ -66,7 +66,7 @@ class EditorScreen:
             document.dirty and connected and not self.session.saving
         )
         self.reload_button.enabled = connected and not self.session.saving
-        self.status.text = self._status_text(document, connected)
+        self.status.text = messages.wrap(self._status_text(document, connected))
 
     def _status_text(self, document: Document, connected: bool) -> str:
         if self.session.saving:
@@ -114,7 +114,8 @@ class EditorScreen:
         await self.save()
 
     async def save(self) -> bool:
-        """Save the document. Returns True on success; on failure the status explains."""
+        """Save the document. True only when the text is on the board afterwards; a
+        failure, or nothing to write to, leaves the status line to explain."""
         try:
             await self.session.save()
         except Exception as exc:
@@ -122,7 +123,8 @@ class EditorScreen:
             if not messages.is_known(exc):
                 await self.app.report_unexpected(exc)
             return False
-        return True
+        document = self.session.document
+        return document is None or not document.dirty
 
     async def on_reload(self, widget, **kwargs) -> None:
         await self.reload()

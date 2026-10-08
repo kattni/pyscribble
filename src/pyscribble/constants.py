@@ -26,3 +26,6 @@ IDLE_AUTOSAVE_SECONDS = 60.0
 
 WINDOW_SIZE = (400, 760)
 """The macOS window, phone-shaped, so the Mac shows the mobile layout."""
+
+LABEL_WRAP_COLUMNS = 46
+"""Where long sentences in labels wrap. Toga's macOS label widens the window to fit a single line."""

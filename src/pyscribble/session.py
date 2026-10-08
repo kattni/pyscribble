@@ -8,7 +8,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from pyscribble.ble.transport import (
     BluetoothError,
     Connection,
     Device,
+    Disconnected,
     PairingFailed,
     Transport,
 )
@@ -35,6 +36,7 @@ from pyscribble.protocol.filetransfer import SERVICE_UUID
 log = logging.getLogger(__name__)
 
 Listener = Callable[[str, object], None]
+Command = Callable[[FileTransferClient], Awaitable[object]]
 
 
 class SessionState(StrEnum):
@@ -102,10 +104,13 @@ class BoardSession:
         self.connection: Connection | None = None
         self.client: FileTransferClient | None = None
         self._connected_device: Device | None = None
+        self._document_board_id: str | None = None
         self._listeners: list[Listener] = []
         self._idle_task: asyncio.Task | None = None
         self._connect_task: asyncio.Task | None = None
-        self._closed_on_purpose: set[int] = set()
+        self._scanning = False
+        self._save_settled = asyncio.Event()
+        self._save_settled.set()
 
     # --- events ---
 
@@ -143,7 +148,8 @@ class BoardSession:
                 asyncio.current_task().uncancel()
                 self._set_state(SessionState.DISCONNECTED)
             finally:
-                self._connect_task = None
+                if self._connect_task is asyncio.current_task():
+                    self._connect_task = None
         self.start_scanning()
 
     def cancel_connect(self) -> None:
@@ -153,16 +159,24 @@ class BoardSession:
 
     def start_scanning(self) -> None:
         self.boards = []
+        self._scanning = True
         self._set_state(SessionState.SCANNING)
         self._emit("boards_changed", self.boards)
         self.transport.start_scan(SERVICE_UUID, self._on_found)
 
     def stop_scanning(self) -> None:
+        self._stop_scan()
         if self.state is SessionState.SCANNING:
-            self.transport.stop_scan()
             self._set_state(SessionState.DISCONNECTED)
 
+    def _stop_scan(self) -> None:
+        if self._scanning:
+            self._scanning = False
+            self.transport.stop_scan()
+
     def _on_found(self, device: Device) -> None:
+        if not self._scanning:
+            return  # a discovery that arrived after the scan stopped
         for index, known in enumerate(self.boards):
             if known.id == device.id:
                 self.boards[index] = device
@@ -175,8 +189,7 @@ class BoardSession:
 
     async def connect(self, device: Device) -> None:
         """Connect to a board the user chose. Raises on failure after returning to disconnected."""
-        if self.state is SessionState.SCANNING:
-            self.transport.stop_scan()
+        self._stop_scan()
         self._set_state(SessionState.CONNECTING)
         self._emit("progress", "connecting")
         try:
@@ -205,55 +218,70 @@ class BoardSession:
         client = FileTransferClient(connection, packet_timeout=self._packet_timeout)
         self._emit("progress", "pairing")
         try:
-            await asyncio.wait_for(client.start(), PAIRING_TIMEOUT)
-        except TimeoutError:
-            await self._close(connection)
-            raise PairingFailed("no answer to the pairing request in time") from None
-        except Exception:
-            await self._close(connection)
-            raise
-        try:
+            try:
+                await asyncio.wait_for(client.start(), PAIRING_TIMEOUT)
+            except TimeoutError:
+                raise PairingFailed(
+                    "no answer to the pairing request in time"
+                ) from None
             entries = await client.listdir("/")
-        except Exception:
+        except BaseException:
+            # Also on cancellation: a half-open link must never be left behind.
             await self._close(connection)
             raise
         if connection.device.name:
             device = connection.device
+        if self.document is not None and self._document_board_id != device.id:
+            # A file read from another board must not pose as this board's.
+            self.close_document()
         self.connection = connection
         self.client = client
         self._connected_device = device
         self.remembered = RememberedBoard(id=device.id, name=device.name)
-        preferences.save(self._preferences_path, self.remembered)
+        try:
+            preferences.save(self._preferences_path, self.remembered)
+        except OSError as exc:
+            log.warning("could not remember the board: %s", exc)
         self.files = _editable(entries)
         self._set_state(SessionState.CONNECTED)
         self._emit("files_changed", self.files)
 
     async def _close(self, connection: Connection) -> None:
-        self._closed_on_purpose.add(id(connection))
-        await connection.disconnect()
+        try:
+            await connection.disconnect()
+        except Exception as exc:
+            log.warning("closing the connection failed: %s", exc)
 
     async def disconnect(self) -> None:
         """An explicit disconnect. The caller has resolved unsaved changes first."""
+        await self.settle_save()
         self.close_document()
         connection, self.connection, self.client = self.connection, None, None
         self._connected_device = None
+        self.files = []
         if connection is not None:
             await self._close(connection)
         self._set_state(SessionState.DISCONNECTED)
 
-    # --- dropped connections ---
+    # --- dropped and untrusted connections ---
 
     def _on_disconnect(self, connection: Connection, error: Exception | None) -> None:
-        if id(connection) in self._closed_on_purpose:
-            self._closed_on_purpose.discard(id(connection))
-            return
         if connection is not self.connection:
-            return
+            return  # closed on purpose, or a link that was never attached
         log.warning("connection dropped: %s", error)
         self.connection = None
         self.client = None
-        self.saving = False
+        self._finish_save()
         self._cancel_idle_timer()
+        self._connect_task = asyncio.get_running_loop().create_task(self._recover())
+
+    async def _abandon_link(self) -> None:
+        """Drop a link whose stream can no longer be trusted, then reconnect quietly."""
+        connection, self.connection, self.client = self.connection, None, None
+        self._finish_save()
+        self._cancel_idle_timer()
+        if connection is not None:
+            await self._close(connection)
         self._connect_task = asyncio.get_running_loop().create_task(self._recover())
 
     async def _recover(self) -> None:
@@ -265,47 +293,37 @@ class BoardSession:
             asyncio.current_task().uncancel()
             self._set_state(SessionState.DISCONNECTED)
         finally:
-            self._connect_task = None
+            if self._connect_task is asyncio.current_task():
+                self._connect_task = None
         self.last_error = DroppedConnection(self.board_name)
         self._emit("error", self.last_error)
         self.start_scanning()
 
-    # --- the file list ---
-
-    async def refresh_files(self) -> None:
-        entries = await self._call(self.client.listdir("/"))
-        self.files = _editable(entries)
-        self._emit("files_changed", self.files)
-
-    async def _call(self, command):
+    async def _call(self, command: Command):
         """Run a client command. If it leaves the client unusable, drop the link and
         reconnect quietly, the same way a dropped connection is handled."""
         client = self.client
+        if client is None or self.state is not SessionState.CONNECTED:
+            raise Disconnected("the board is not connected")
         try:
-            return await command
+            return await command(client)
         except FileTransferError:
-            if (
-                client is not None
-                and client is self.client
-                and client.broken
-                and self.state is SessionState.CONNECTED
-            ):
+            if client.broken and client is self.client:
                 await self._abandon_link()
             raise
 
-    async def _abandon_link(self) -> None:
-        connection, self.connection, self.client = self.connection, None, None
-        self.saving = False
-        self._cancel_idle_timer()
-        if connection is not None:
-            await self._close(connection)
-        self._connect_task = asyncio.get_running_loop().create_task(self._recover())
+    # --- the file list ---
+
+    async def refresh_files(self) -> None:
+        entries = await self._call(lambda client: client.listdir("/"))
+        self.files = _editable(entries)
+        self._emit("files_changed", self.files)
 
     # --- the document ---
 
     async def open_file(self, name: str) -> Document:
         path = "/" + name
-        data = await self._call(self.client.read_file(path))
+        data = await self._call(lambda client: client.read_file(path))
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -313,6 +331,9 @@ class BoardSession:
         mtime = next((entry.mtime_ns for entry in self.files if entry.name == name), 0)
         self._cancel_idle_timer()
         self.document = Document(path, text, text, mtime)
+        self._document_board_id = (
+            self._connected_device.id if self._connected_device else None
+        )
         self._emit("document_changed", self.document)
         return self.document
 
@@ -328,35 +349,61 @@ class BoardSession:
         self._emit("document_changed", self.document)
 
     async def save(self) -> None:
+        """Write the document to the board.
+
+        Waits for a save already in flight, then writes if the document is still
+        dirty. Returns only once the text as of this call is on the board; raises
+        Disconnected when there is no board to write to, so a caller that offered
+        to save can tell that nothing was saved.
+        """
         document = self.document
-        if document is None or self.saving or self.state is not SessionState.CONNECTED:
+        if document is None:
             return
+        while self.saving:
+            await self._save_settled.wait()
+        if self.document is not document or not document.dirty:
+            return
+        if self.state is not SessionState.CONNECTED or self.client is None:
+            error = Disconnected("the board is not connected")
+            self.last_error = error
+            self._emit("save_failed", error)
+            raise error
         self.saving = True
+        self._save_settled.clear()
         self._cancel_idle_timer()
         self._emit("save_started", document)
         snapshot = document.text
         try:
             await self._call(
-                self.client.write_file(
+                lambda client: client.write_file(
                     document.path, snapshot.encode("utf-8"), self._now_ns()
                 )
             )
         except Exception as exc:
-            self.saving = False
+            self._finish_save()
             self.last_error = exc
             self._emit("save_failed", exc)
             raise
         document.board_text = snapshot
-        self.saving = False
+        self._finish_save()
         self._emit("save_finished", document)
         if document.dirty:  # the user typed during the save
             self._restart_idle_timer()
+
+    async def settle_save(self) -> None:
+        """Return once no save is in flight."""
+        while self.saving:
+            await self._save_settled.wait()
+
+    def _finish_save(self) -> None:
+        self.saving = False
+        self._save_settled.set()
 
     async def reload(self) -> None:
         document = self.document
         if document is None:
             return
-        data = await self._call(self.client.read_file(document.path))
+        data = await self._call(lambda client: client.read_file(document.path))
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -368,6 +415,7 @@ class BoardSession:
 
     def close_document(self) -> None:
         self._cancel_idle_timer()
+        self._document_board_id = None
         if self.document is not None:
             self.document = None
             self._emit("document_changed", None)
