@@ -1,0 +1,102 @@
+[project]
+name = "pyscribble"
+version = "0.1.0"
+description = "A mobile Bluetooth CircuitPython editor."
+readme = "README.md"
+requires-python = ">= 3.14"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{name = "Kattni", email = "hello@kattni.com"}]
+dependencies = [
+    # Pinned to a commit until the package is on PyPI.
+    "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@f8c7343",
+]
+
+[project.urls]
+homepage = "https://github.com/kattni/pyscribble"
+
+[dependency-groups]
+test = [
+    "pytest >= 9",
+    "pytest-asyncio >= 1.4",
+    "toga-dummy >= 0.5.7",
+]
+dev = [
+    {include-group = "test"},
+    "toga-core >= 0.5.7",
+    "rubicon-objc >= 0.5.7",
+    "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@f8c7343",
+    "briefcase >= 0.4.5",
+    "ruff",
+]
+probe = [
+    # Dev-only transport used to validate the codec against a real board (tools/bleak_probe.py).
+    "bleak >= 3",
+]
+
+[tool.briefcase]
+project_name = "PyScribBLE"
+bundle = "com.kattni"
+version = "0.1.0"
+url = "https://github.com/kattni/pyscribble"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+author = "Kattni"
+author_email = "hello@kattni.com"
+
+[tool.briefcase.app.pyscribble]
+formal_name = "PyScribBLE"
+description = "A mobile Bluetooth CircuitPython editor."
+long_description = """Edit the Python files on a CircuitPython board over Bluetooth Low Energy.
+"""
+sources = [
+    "src/pyscribble",
+]
+test_sources = [
+    "tests",
+]
+requires = []
+test_requires = [
+    "pytest",
+    "pytest-asyncio",
+    "toga-dummy",
+]
+permission.bluetooth = "PyScribBLE connects to your CircuitPython board over Bluetooth."
+
+[tool.briefcase.app.pyscribble.macOS]
+universal_build = true
+requires = [
+    "toga-cocoa ~= 0.5.7",
+    "std-nslog ~= 2.0.0",
+    "rubicon-objc >= 0.5.7",
+]
+
+[tool.briefcase.app.pyscribble.iOS]
+requires = [
+    "toga-iOS ~= 0.5.7",
+    "std-nslog ~= 2.0.0",
+    "rubicon-objc >= 0.5.7",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+markers = [
+    "hardware: needs a bonded CircuitPython board; run with --board NAME",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+extend-exclude = ["build", "dist", "docs"]  # ruff formats Markdown code blocks; the spec and plan stay as written
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "UP", "B", "ASYNC", "C4", "I"]
+# E501: the formatter wraps code; long strings and asserts stay readable.
+# ASYNC109: the transport interface takes timeouts by design.
+ignore = ["E501", "ASYNC109"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pyscribble"]
