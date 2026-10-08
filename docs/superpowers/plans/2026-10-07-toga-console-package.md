@@ -17,7 +17,7 @@
 - The widget is always read-only and always selectable; monospace unless a font family is given; `readonly` is not a constructor parameter.
 - Constants, verbatim from the spec: `FLUSH_INTERVAL = 0.05`, `DEFAULT_MAX_LINES = 2000`, `MAX_LINE_LENGTH = 4096`, `MAX_SEQUENCE_LENGTH = 256`, `READ_CHUNK = 4096`. Default styles: `{"stderr": Style(color="red")}`.
 - Console semantics, verbatim from spec section 5: `\n` commits, `\r` moves to column 0 and later text overwrites, `\b` moves back one column not below 0, `\t` is kept, CSI and OSC and other escape sequences are consumed, other C0 characters and DEL are dropped, a sequence reaching 256 characters is abandoned, a line reaching 4096 cells is committed.
-- Package tests run with `filterwarnings = ["error"]` on the dummy backend: `cd packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`. The root suite must stay at 193 passed, 9 skipped: `.venv/bin/pytest -q -p no:cacheprovider`.
+- Package tests run with `filterwarnings = ["error"]` on the dummy backend: `cd packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`. The root suite must stay at 202 passed, 9 skipped: `.venv/bin/pytest -q -p no:cacheprovider`.
 - Commits name their files explicitly. Never `git add -A`, `git add .`, or `git add tools`. Never commit `circuitplayground_nrf52840_bootloader-*`, `firmware/`, or `tools/flash_cpb.py`; they belong to someone else and are not git-ignored on purpose.
 - Nothing in this plan touches Bluetooth or the board. Running `briefcase dev` and `briefcase run` for the demo app from this session is fine.
 
@@ -155,16 +155,14 @@ Copy the licence and write the stub:
 cd /Users/kattni/Development/pyscribble && mkdir -p packages/toga-console/src/toga_console packages/toga-console/tests && cp LICENSE packages/toga-console/LICENSE && printf '# toga-console\n\nA Toga widget that behaves like a console. Documentation arrives with the package.\n' > packages/toga-console/README.md
 ```
 
-`packages/toga-console/src/toga_console/__init__.py`:
+`packages/toga-console/src/toga_console/__init__.py` (Step 6 adds the `Style` export once `model.py` exists):
 
 ```python
 from importlib.metadata import version
 
-from .model import Style
-
 __version__ = version("toga-console")
 
-__all__ = ["Style", "__version__"]
+__all__ = ["__version__"]
 ```
 
 `packages/toga-console/tests/conftest.py`:
@@ -253,8 +251,10 @@ def test_decodes_a_multibyte_character_split_across_chunks():
 
 
 def test_undecodable_bytes_follow_the_errors_policy():
-    assert make_stream().decode(b"caf\xe9") == "caf�"
-    assert make_stream(encoding="latin-1").decode(b"caf\xe9") == "café"
+    # The byte after 0xE9 proves it was not the start of a sequence; a trailing
+    # 0xE9 alone is held back, as the split-character test requires.
+    assert make_stream().decode(b"caf\xe9s") == "caf�s"
+    assert make_stream(encoding="latin-1").decode(b"caf\xe9s") == "cafés"
 
 
 @pytest.mark.parametrize(
@@ -423,6 +423,18 @@ class Stream:
         return "".join(out)
 ```
 
+Then make `packages/toga-console/src/toga_console/__init__.py` export the style:
+
+```python
+from importlib.metadata import version
+
+from .model import Style
+
+__version__ = version("toga-console")
+
+__all__ = ["Style", "__version__"]
+```
+
 - [ ] **Step 7: Run the stream tests to verify they pass**
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
@@ -493,7 +505,7 @@ Then refresh the editor and check the root suite:
 cd /Users/kattni/Development/pyscribble && uv pip install --group dev && .venv/bin/pytest -q -p no:cacheprovider 2>&1 | tail -2
 ```
 
-Expected: uv reports the editor updated to the `c1cb8aa` commit; pytest ends with `193 passed, 9 skipped`.
+Expected: uv reports the editor updated to the `c1cb8aa` commit; pytest ends with `202 passed, 9 skipped`.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check . && .venv/bin/ruff format --check .`
 Expected: `All checks passed!` and `N files already formatted` with no files listed as needing formatting. If `ruff format --check` lists a package file, run `.venv/bin/ruff format packages/toga-console` and re-run the package tests.
@@ -704,7 +716,7 @@ def _extend(runs: list[Run], text: str, style: Style) -> None:
 
 def _runs(cells: list[str], styles: list[Style]) -> list[Run]:
     runs: list[Run] = []
-    for ch, style in zip(cells, styles):
+    for ch, style in zip(cells, styles, strict=True):
         _extend(runs, ch, style)
     return runs
 
@@ -2579,6 +2591,8 @@ pytest
 
 runs on the dummy backend with warnings as errors. The native backends are checked by the demo's self-test on each platform.
 
+When developing inside the PyScribBLE repository, install the package editable into its venv from the repository root: `uv pip install -e packages/toga-console`.
+
 ## A note on the interface name
 
 The widget looks its backends up under the Toga interface group `toga_console`. Toga currently warns about `toga_` interface names it does not know; the widget suppresses that one warning when it asks for its factory, and the block goes away once Toga has a way to register external widgets.
@@ -2594,7 +2608,7 @@ Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.ve
 Expected: `68 passed`.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/pytest -q -p no:cacheprovider 2>&1 | tail -1`
-Expected: `193 passed, 9 skipped`.
+Expected: `202 passed, 9 skipped`.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check . && .venv/bin/ruff format --check .`
 Expected: `All checks passed!` and no file listed as needing formatting.
@@ -2609,7 +2623,7 @@ cd /Users/kattni/Development/pyscribble && git add packages/toga-console/README.
 
 ## Done when
 
-All eight tasks are committed; the package suite passes with warnings as errors; the root suite is unchanged at 193 passed, 9 skipped; the demo's self-test printed `SELFTEST OK` on macOS, on the iOS simulator, and on the Android emulator; and the three hand-check lists are recorded in the ledger as deferred to the owner, who could not be at the Mac during this plan.
+All eight tasks are committed; the package suite passes with warnings as errors; the root suite is unchanged at 202 passed, 9 skipped; the demo's self-test printed `SELFTEST OK` on macOS, on the iOS simulator, and on the Android emulator; and the three hand-check lists are recorded in the ledger as deferred to the owner, who could not be at the Mac during this plan.
 
 ## Notes for the second plan (PyScribBLE integration)
 

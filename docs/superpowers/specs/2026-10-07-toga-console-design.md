@@ -42,7 +42,7 @@ Backends register through entry points in the group `toga_console.backend.<toga 
 PyScribBLE consumes the package from that directory in three places:
 
 - Briefcase: `requires = ["./packages/toga-console"]` in the app's `[tool.briefcase.app.pyscribble]` table. Briefcase turns a local path absolute at build time, so `briefcase dev` and the packaged app both install it.
-- uv: the development venv installs the package editable with `uv pip install -e packages/toga-console`, an explicit command in the README and CI, because a dependency group cannot carry a relative path under `uv pip install --group`.
+- uv: the development venv installs the package editable with `uv pip install -e packages/toga-console`, an explicit command in CI and in the package README's development note, because a dependency group cannot carry a relative path under `uv pip install --group`.
 - CI: installs both and runs the package's tests as a second pytest command from `packages/toga-console`.
 
 Extraction is a directory move plus a git pin in those three places, the way the editor is consumed today. The first task of the implementation bumps the editor pin to c1cb8aa, the commit that renamed its group.
@@ -129,7 +129,7 @@ Bytes are decoded incrementally per stream with the widget's `encoding` and `err
 | other C0 control characters and DEL | dropped |
 | anything else | written at the cursor, overwriting the cell there or appending; cursor moves right one |
 
-`\r\n` therefore needs no special case. Parser state persists across chunks; a sequence that reaches 256 bytes without its terminator is abandoned and dropped, so a corrupt stream cannot hold the parser. When the current line reaches 4096 cells it is committed as if a newline had arrived, so no line grows without bound. Past `max_lines` committed lines, the oldest drop. Every cell remembers the style of the stream that wrote it; committed lines store runs of equal style. `value` is the committed lines joined with `\n`, followed by the current line, so it ends with `\n` exactly when the last character written was a newline.
+`\r\n` therefore needs no special case. Parser state persists across chunks; a sequence that reaches 256 characters without its terminator is abandoned and dropped, so a corrupt stream cannot hold the parser. When the current line reaches 4096 cells it is committed as if a newline had arrived, so no line grows without bound. Past `max_lines` committed lines, the oldest drop. Every cell remembers the style of the stream that wrote it; committed lines store runs of equal style. `value` is the committed lines joined with `\n`, followed by the current line, so it ends with `\n` exactly when the last character written was a newline.
 
 Visual wrapping stays the platform default: long lines wrap at the view's width so nothing is hidden off-screen on a phone.
 
@@ -141,7 +141,7 @@ Visual wrapping stays the platform default: long lines wrap at the view's width 
 
 ### The flush protocol
 
-A write updates the model and schedules a flush: a task that sleeps `FLUSH_INTERVAL` and then applies the changes, unless one is pending. A task rather than a bare `call_later`, because Toga's Android loop only wakes reliably for tasks (the editor's debounce learned this). When no loop is running, the write applies at once. `flush()` cancels the pending handle and flushes now. A flush uses three counters: `D`, the committed lines the display showed after the last flush; `C`, the lines committed since, including the old current line if it was committed; `T`, the lines dropped from the top since. The display's tail, the text after its last newline, is always the current line as of the last flush. The flush then issues, in order:
+A write updates the model and schedules a flush: a task that sleeps `FLUSH_INTERVAL` and then applies the changes, unless one is pending. A task rather than a bare `call_later`, because Toga's Android loop only wakes reliably for tasks (the editor's debounce learned this). When no loop is running, the write applies at once. `flush()` cancels the pending task and flushes now. A flush uses three counters: `D`, the committed lines the display showed after the last flush; `C`, the lines committed since, including the old current line if it was committed; `T`, the lines dropped from the top since. The display's tail, the text after its last newline, is always the current line as of the last flush. The flush then issues, in order:
 
 1. If `T <= D`: `trim_lines(T)` when `T > 0`, then `replace_tail(runs)` where the runs are the `C` newly committed lines, each ending in `\n`, followed by the current line. Afterwards the display shows `D - T + C` committed lines.
 2. If `T > D`: the trim would reach lines the display never showed, so `clear()` then `replace_tail(runs)` with every retained committed line and the current line.
@@ -206,7 +206,7 @@ On a phone the keyboard covers the pane while the user types and it reappears wh
 | `FLUSH_INTERVAL` | 0.05 s | one display update per burst, invisible to a reader |
 | `DEFAULT_MAX_LINES` | 2000 | ample scrollback, bounded memory on a phone |
 | `MAX_LINE_LENGTH` | 4096 cells | the runaway-line valve |
-| `MAX_SEQUENCE_LENGTH` | 256 bytes | the escape-sequence bound |
+| `MAX_SEQUENCE_LENGTH` | 256 characters | the escape-sequence bound |
 | `READ_CHUNK` | 4096 bytes | pump read size |
 | Pane split | code 3 : console 2 | about twelve monospace lines on a phone |
 
