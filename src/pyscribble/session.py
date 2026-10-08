@@ -23,6 +23,7 @@ from pyscribble.ble.transport import (
 from pyscribble.constants import (
     CONNECT_TIMEOUT,
     IDLE_AUTOSAVE_SECONDS,
+    PACKET_TIMEOUT,
     PAIRING_TIMEOUT,
     RECONNECT_TIMEOUT,
 )
@@ -69,6 +70,10 @@ def _file_order(entry: Entry) -> tuple[bool, str]:
     return (entry.name != "code.py", entry.name)
 
 
+def _editable(entries: list[Entry]) -> list[Entry]:
+    return sorted((entry for entry in entries if is_editable(entry)), key=_file_order)
+
+
 class BoardSession:
     def __init__(
         self,
@@ -77,11 +82,13 @@ class BoardSession:
         *,
         sleep=asyncio.sleep,
         now_ns=time.time_ns,
+        packet_timeout: float = PACKET_TIMEOUT,
     ):
         self.transport = transport
         self._preferences_path = Path(preferences_path)
         self._sleep = sleep
         self._now_ns = now_ns
+        self._packet_timeout = packet_timeout
         self.state = SessionState.DISCONNECTED
         self.reconnecting = False
         self.boards: list[Device] = []
@@ -195,13 +202,18 @@ class BoardSession:
     async def _attach(self, connection: Connection, device: Device) -> None:
         # The session's handler goes on first; the client chains it.
         connection.on_disconnect = functools.partial(self._on_disconnect, connection)
-        client = FileTransferClient(connection)
+        client = FileTransferClient(connection, packet_timeout=self._packet_timeout)
         self._emit("progress", "pairing")
         try:
             await asyncio.wait_for(client.start(), PAIRING_TIMEOUT)
         except TimeoutError:
             await self._close(connection)
             raise PairingFailed("no answer to the pairing request in time") from None
+        except Exception:
+            await self._close(connection)
+            raise
+        try:
+            entries = await client.listdir("/")
         except Exception:
             await self._close(connection)
             raise
@@ -212,8 +224,9 @@ class BoardSession:
         self._connected_device = device
         self.remembered = RememberedBoard(id=device.id, name=device.name)
         preferences.save(self._preferences_path, self.remembered)
+        self.files = _editable(entries)
         self._set_state(SessionState.CONNECTED)
-        await self.refresh_files()
+        self._emit("files_changed", self.files)
 
     async def _close(self, connection: Connection) -> None:
         self._closed_on_purpose.add(id(connection))
@@ -260,17 +273,39 @@ class BoardSession:
     # --- the file list ---
 
     async def refresh_files(self) -> None:
-        entries = await self.client.listdir("/")
-        self.files = sorted(
-            (entry for entry in entries if is_editable(entry)), key=_file_order
-        )
+        entries = await self._call(self.client.listdir("/"))
+        self.files = _editable(entries)
         self._emit("files_changed", self.files)
+
+    async def _call(self, command):
+        """Run a client command. If it leaves the client unusable, drop the link and
+        reconnect quietly, the same way a dropped connection is handled."""
+        client = self.client
+        try:
+            return await command
+        except FileTransferError:
+            if (
+                client is not None
+                and client is self.client
+                and client.broken
+                and self.state is SessionState.CONNECTED
+            ):
+                await self._abandon_link()
+            raise
+
+    async def _abandon_link(self) -> None:
+        connection, self.connection, self.client = self.connection, None, None
+        self.saving = False
+        self._cancel_idle_timer()
+        if connection is not None:
+            await self._close(connection)
+        self._connect_task = asyncio.get_running_loop().create_task(self._recover())
 
     # --- the document ---
 
     async def open_file(self, name: str) -> Document:
         path = "/" + name
-        data = await self.client.read_file(path)
+        data = await self._call(self.client.read_file(path))
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -301,8 +336,10 @@ class BoardSession:
         self._emit("save_started", document)
         snapshot = document.text
         try:
-            await self.client.write_file(
-                document.path, snapshot.encode("utf-8"), self._now_ns()
+            await self._call(
+                self.client.write_file(
+                    document.path, snapshot.encode("utf-8"), self._now_ns()
+                )
             )
         except Exception as exc:
             self.saving = False
@@ -319,7 +356,7 @@ class BoardSession:
         document = self.document
         if document is None:
             return
-        data = await self.client.read_file(document.path)
+        data = await self._call(self.client.read_file(document.path))
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:

@@ -11,7 +11,11 @@ from pyscribble.ble.transport import (
     PairingFailed,
 )
 from pyscribble.preferences import RememberedBoard, load, save
-from pyscribble.protocol.client import ReadOnlyFilesystem, UnsupportedVersion
+from pyscribble.protocol.client import (
+    ReadOnlyFilesystem,
+    TransferTimeout,
+    UnsupportedVersion,
+)
 from pyscribble.protocol.filetransfer import WriteRequest
 from pyscribble.session import (
     BoardSession,
@@ -65,6 +69,7 @@ def make(tmp_path, board=None, **kwargs):
         tmp_path / "last_board.json",
         sleep=sleep,
         now_ns=lambda: 1234,
+        packet_timeout=0.2,
     )
     events = []
     session.subscribe(lambda event, payload: events.append((event, payload)))
@@ -381,3 +386,24 @@ async def test_stop_scanning_returns_to_disconnected(tmp_path):
     session.stop_scanning()
     assert session.state is SessionState.DISCONNECTED
     assert session.transport.scanning is False
+
+
+async def test_timeout_abandons_the_link_and_reconnects(tmp_path):
+    board, session, _, events = await connected(tmp_path)
+    await session.open_file("code.py")
+    session.update_text("kept through a timeout\n")
+    board.silent = True
+    with pytest.raises(TransferTimeout):
+        await session.save()
+    board.silent = False
+    await settle(20)
+    assert session.state is SessionState.CONNECTED
+    assert (
+        session.document.text == "kept through a timeout\n" and session.document.dirty
+    )
+    assert SessionState.CONNECTING in states(events)
+    assert (
+        len(board.connections) == 1
+    )  # the untrusted link was closed, a fresh one opened
+    await session.save()
+    assert board.files["/code.py"] == b"kept through a timeout\n"

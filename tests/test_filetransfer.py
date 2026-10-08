@@ -12,6 +12,7 @@ from pyscribble.protocol.filetransfer import (
     VERSION_CHARACTERISTIC,
     DeleteRequest,
     DeleteResponse,
+    FileTransferError,
     ListdirEntry,
     ListdirRequest,
     ProtocolError,
@@ -266,3 +267,13 @@ def test_header_struct_sizes():
     assert ListdirRequest.HEADER.size == 4
     assert ListdirEntry.HEADER.size == 28
     assert struct.calcsize("<BBHIIIQI") == 28
+
+
+def test_protocol_error_is_a_file_transfer_error():
+    assert issubclass(ProtocolError, FileTransferError)
+
+
+def test_undecodable_name_is_a_protocol_error():
+    raw = ListdirEntry.HEADER.pack(0x51, 1, 2, 0, 1, 0, 0, 3) + b"\xff\xfe"
+    with pytest.raises(ProtocolError):
+        ListdirEntry.unpack(raw)

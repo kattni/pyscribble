@@ -5,9 +5,11 @@ import pytest
 from pyscribble.ble.fake import FakeBoard, FakeTransport
 from pyscribble.ble.transport import Disconnected
 from pyscribble.protocol.client import (
+    ClientUnusable,
     Entry,
     FileNotFound,
     FileTransferClient,
+    FileTransferError,
     ProtocolError,
     ReadOnlyFilesystem,
     TransferTimeout,
@@ -15,7 +17,7 @@ from pyscribble.protocol.client import (
 )
 from pyscribble.protocol.filetransfer import (
     DeleteResponse,
-    ListdirRequest,
+    ListdirEntry,
     ReadRequest,
     Status,
 )
@@ -206,7 +208,60 @@ async def test_on_disconnect_chain_calls_the_earlier_handler():
 
 async def test_commands_are_serialized():
     board, _, client = await connected()
-    results = await asyncio.gather(client.listdir("/"), client.read_file("/code.py"))
-    assert [e.name for e in results[0]][:1] == ["boot_out.txt"]
-    assert results[1] == FILES["/code.py"]
-    assert board.requests[0] == ListdirRequest("/")
+    board.silent = True
+    first = asyncio.create_task(client.listdir("/"))
+    second = asyncio.create_task(client.read_file("/code.py"))
+    await asyncio.sleep(0.05)
+    assert len(board.requests) == 1  # the second command is still waiting on the lock
+    with pytest.raises(TransferTimeout):
+        await first
+    with pytest.raises(
+        ClientUnusable
+    ):  # the stream is no longer trusted after a timeout
+        await second
+
+
+class RawReply:
+    """A reply made of arbitrary bytes, for feeding the client something it must reject."""
+
+    def __init__(self, raw: bytes):
+        self.raw = raw
+
+    def pack(self) -> bytes:
+        return self.raw
+
+
+async def test_protocol_error_is_a_file_transfer_error():
+    assert issubclass(ProtocolError, FileTransferError)
+
+
+async def test_undecodable_listing_name_is_a_protocol_error():
+    board, _, client = await connected()
+    bad = ListdirEntry.HEADER.pack(0x51, 1, 2, 0, 1, 0, 0, 3) + b"\xff\xfe"
+    board.handle = lambda request: [RawReply(bad)]
+    with pytest.raises(ProtocolError):
+        await client.listdir("/")
+
+
+async def test_timeout_makes_the_client_unusable():
+    board, _, client = await connected()
+    board.silent = True
+    with pytest.raises(TransferTimeout):
+        await client.listdir("/")
+    board.silent = False
+    sent = len(board.requests)
+    with pytest.raises(ClientUnusable):
+        await client.read_file("/code.py")
+    assert (
+        len(board.requests) == sent
+    )  # nothing more went out on a stream we no longer trust
+    assert client.broken is True
+
+
+async def test_garbled_reply_makes_the_client_unusable():
+    board, _, client = await connected()
+    board.handle = lambda request: [RawReply(b"\x99")]
+    with pytest.raises(ProtocolError):
+        await client.listdir("/")
+    with pytest.raises(ClientUnusable):
+        await client.listdir("/")

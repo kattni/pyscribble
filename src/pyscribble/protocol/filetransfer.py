@@ -44,7 +44,11 @@ class Status(IntEnum):
     READ_ONLY = 0x05
 
 
-class ProtocolError(Exception):
+class FileTransferError(Exception):
+    """Base class for errors the board reports or the client detects."""
+
+
+class ProtocolError(FileTransferError):
     """The byte stream does not follow the protocol."""
 
 
@@ -59,6 +63,13 @@ def _slice(raw: bytes, start: int, length: int) -> bytes:
     if len(tail) != length:
         raise ProtocolError(f"packet is {length - len(tail)} bytes short")
     return tail
+
+
+def _decode_path(raw: bytes, start: int, length: int) -> str:
+    try:
+        return _slice(raw, start, length).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ProtocolError(f"path is not UTF-8: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -84,7 +95,7 @@ class ReadRequest:
     @classmethod
     def unpack(cls, raw: bytes) -> ReadRequest:
         _, _, path_length, offset, chunk_size = cls.HEADER.unpack_from(raw)
-        path = _slice(raw, cls.HEADER.size, path_length).decode("utf-8")
+        path = _decode_path(raw, cls.HEADER.size, path_length)
         return cls(path, offset, chunk_size)
 
 
@@ -172,7 +183,7 @@ class WriteRequest:
     @classmethod
     def unpack(cls, raw: bytes) -> WriteRequest:
         _, _, path_length, offset, mtime_ns, total_size = cls.HEADER.unpack_from(raw)
-        path = _slice(raw, cls.HEADER.size, path_length).decode("utf-8")
+        path = _decode_path(raw, cls.HEADER.size, path_length)
         return cls(path, offset, mtime_ns, total_size)
 
 
@@ -250,7 +261,7 @@ class DeleteRequest:
     @classmethod
     def unpack(cls, raw: bytes) -> DeleteRequest:
         _, _, path_length = cls.HEADER.unpack_from(raw)
-        return cls(_slice(raw, cls.HEADER.size, path_length).decode("utf-8"))
+        return cls(_decode_path(raw, cls.HEADER.size, path_length))
 
 
 @dataclass(frozen=True)
@@ -291,7 +302,7 @@ class ListdirRequest:
     @classmethod
     def unpack(cls, raw: bytes) -> ListdirRequest:
         _, _, path_length = cls.HEADER.unpack_from(raw)
-        return cls(_slice(raw, cls.HEADER.size, path_length).decode("utf-8"))
+        return cls(_decode_path(raw, cls.HEADER.size, path_length))
 
 
 @dataclass(frozen=True)
@@ -347,7 +358,7 @@ class ListdirEntry:
             mtime_ns,
             size,
         ) = cls.HEADER.unpack_from(raw)
-        name = _slice(raw, cls.HEADER.size, name_length).decode("utf-8")
+        name = _decode_path(raw, cls.HEADER.size, name_length)
         return cls(status, entry_number, total_entries, flags, mtime_ns, size, name)
 
 
