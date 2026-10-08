@@ -2283,7 +2283,9 @@ UITextSpellCheckingTypeNo = 1
 UITextSmartQuotesTypeNo = 1
 UITextSmartDashesTypeNo = 1
 UITextSmartInsertDeleteTypeNo = 1
-# NSStringCompareOptions
+# NSStringCompareOptions. Literal search matches a newline even when a combining
+# character follows it; the default comparison treats the pair as one character.
+NSLiteralSearch = 2
 NSBackwardsSearch = 4
 # NSNotFound is NSIntegerMax.
 NSNotFound = 0x7FFFFFFFFFFFFFFF
@@ -2320,6 +2322,13 @@ class Console(MultilineTextInput):
     def set_readonly(self, value):
         self.native.editable = False  # a console is never editable
 
+    def set_enabled(self, value):
+        # Editing stays off; a disabled console only loses selection.
+        self.native.selectable = value
+
+    def get_enabled(self):
+        return self.native.isSelectable()
+
     def set_font(self, font):
         super().set_font(font)
         self.base_font = font._impl.native
@@ -2345,19 +2354,25 @@ class Console(MultilineTextInput):
     # Console backend contract
 
     def replace_tail(self, runs):
+        # Build every piece first, so nothing can raise between beginEditing and
+        # endEditing and leave the storage mid-edit.
+        pieces = [
+            NSAttributedString.alloc().initWithString(
+                text, attributes=self._attributes(style)
+            )
+            for text, style in runs
+        ]
         storage = self.native.textStorage
         length = storage.length()
-        found = storage.string.rangeOfString("\n", options=NSBackwardsSearch)
+        found = storage.string.rangeOfString(
+            "\n", options=NSBackwardsSearch | NSLiteralSearch
+        )
         start = 0 if found.location == NSNotFound else found.location + 1
         storage.beginEditing()
         if length > start:
             storage.deleteCharactersInRange(NSRange(start, length - start))
-        for text, style in runs:
-            storage.appendAttributedString(
-                NSAttributedString.alloc().initWithString(
-                    text, attributes=self._attributes(style)
-                )
-            )
+        for piece in pieces:
+            storage.appendAttributedString(piece)
         storage.endEditing()
         self._update_placeholder()
 
@@ -2368,7 +2383,7 @@ class Console(MultilineTextInput):
         end = 0
         for _ in range(count):
             found = string.rangeOfString(
-                "\n", options=0, range=NSRange(end, length - end)
+                "\n", options=NSLiteralSearch, range=NSRange(end, length - end)
             )
             if found.location == NSNotFound:
                 end = length
@@ -2556,6 +2571,8 @@ Expected: one line starting `SELFTEST OK native=`. The wheel must be rebuilt bef
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed.
+
+Also confirm, with a throwaway script or a log line, that `console.enabled = False` then `True` leaves the view uneditable: the key listener stays `None`, so this holds without an override.
 
 Check by hand when a person is at the Mac (not a gate): on the emulator, tap Burst and Pipe and read the lines; long-press the text and confirm selection handles and Copy appear with no keyboard; scroll by touch after twenty Bursts with Follow off.
 

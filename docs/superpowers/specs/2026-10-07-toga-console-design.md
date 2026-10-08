@@ -94,7 +94,7 @@ class Console(toga.MultilineTextInput):
 
 @dataclass(frozen=True)
 class Style:
-    color: str | None = None   # any Toga colour value; None is the widget's text colour
+    color: Color | str | None = None   # any Toga colour value, parsed on construction; None is the widget's text colour
     bold: bool = False
     italic: bool = False
 
@@ -152,7 +152,7 @@ A write updates the model and schedules a flush: a task that sleeps `FLUSH_INTER
 
 ### The backend contract
 
-Each backend subclasses its platform's `MultilineTextInput` implementation and adds four things: `create()` configures a read-only, selectable, monospace view with autocorrection and smart punctuation off; `replace_tail(runs)` replaces everything after the native text's last newline with the styled runs; `trim_lines(n)` deletes from the start through the nth newline; `clear()` empties the view. `scroll_to_bottom`, `set_font`, `set_color`, and `set_background_color` are inherited; the base font and colour are what `Style` derives from, with the same font-trait code the editor uses. The interface overrides `value` entirely, so the base `set_value` is never called. All UTF-16 arithmetic stays native: Cocoa and iOS search and edit the `NSTextStorage` with attributed strings; Android edits the `EditText`'s `Editable` with colour and style spans; the dummy records each call as an action and also applies it to a shadow string, which is what the tests compare with the model.
+Backends search for newlines literally (NSString's default comparison treats a newline followed by a combining character as one character and misses it), build every run's attributed text before they begin a storage edit, and never let `enabled` unlock editing (a disabled console only loses selection). Each backend subclasses its platform's `MultilineTextInput` implementation and adds four things: `create()` configures a read-only, selectable, monospace view with autocorrection and smart punctuation off; `replace_tail(runs)` replaces everything after the native text's last newline with the styled runs; `trim_lines(n)` deletes from the start through the nth newline; `clear()` empties the view. `scroll_to_bottom`, `set_font`, `set_color`, and `set_background_color` are inherited; the base font and colour are what `Style` derives from, with the same font-trait code the editor uses. The interface overrides `value` entirely, so the base `set_value` is never called. All UTF-16 arithmetic stays native: Cocoa and iOS search and edit the `NSTextStorage` with attributed strings; Android edits the `EditText`'s `Editable` with colour and style spans; the dummy records each call as an action and also applies it to a shadow string, which is what the tests compare with the model.
 
 ### Sources
 
