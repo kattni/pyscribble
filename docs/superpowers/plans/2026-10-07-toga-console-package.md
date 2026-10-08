@@ -1824,7 +1824,7 @@ __all__ = ["Attachment", "Console", "Style", "__version__"]
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `73 passed`. If `test_a_real_subprocess_on_both_streams` is the only failure and its value has the three pieces in another order, the child's sleeps were too short for the machine: raise both `time.sleep` values in the script to `0.3` and run again.
+Expected: `72 passed`. If `test_a_real_subprocess_on_both_streams` is the only failure and its value has the three pieces in another order, the child's sleeps were too short for the machine: raise both `time.sleep` values in the script to `0.3` and run again.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed. Format if needed and re-run the tests.
