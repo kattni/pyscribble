@@ -2512,7 +2512,7 @@ cd /Users/kattni/Development/pyscribble/packages/toga-console && rm -rf dist && 
 Expected: `dist/toga_console-0.1.0.dev0-py3-none-any.whl` listed (plus the sdist). The demo's Android requirement names exactly this file.
 
 ```bash
-cd /Users/kattni/Development/pyscribble/packages/toga-console/examples/console_demo && LOG=../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-android.log && (../../../../.venv/bin/briefcase run android -d @beePhone > "$LOG" 2>&1 & echo $! > "$LOG.pid") && for i in $(seq 1 900); do grep -q -E "SELFTEST|Traceback|BUILD FAILED" "$LOG" && break; sleep 2; done; grep -E "SELFTEST|Traceback|BUILD FAILED" "$LOG" | head -5; kill "$(cat "$LOG.pid")" 2>/dev/null
+cd /Users/kattni/Development/pyscribble/packages/toga-console/examples/console_demo && LOG=../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-android.log && (../../../../.venv/bin/briefcase run android -d @beePhone > "$LOG" 2>&1 & echo $! > "$LOG.pid") && for i in $(seq 1 900); do grep -q -E "SELFTEST|Traceback|PyException|BUILD FAILED" "$LOG" && break; sleep 2; done; grep -E "SELFTEST|Traceback|PyException|BUILD FAILED" "$LOG" | head -5; kill "$(cat "$LOG.pid")" 2>/dev/null
 ```
 
 Expected: Briefcase uses its managed SDK and JDK under `~/Library/Caches/org.beeware.briefcase/tools`, the Gradle build runs (several minutes the first time), the `beePhone` emulator boots, and the app fails at startup with a traceback naming `toga_console.android_console`. No `SELFTEST` line. If the log ends with a prompt about which device to use, the `-d @beePhone` name does not match: run `~/Library/Caches/org.beeware.briefcase/tools/android_sdk/emulator/emulator -list-avds` and use a listed name.
@@ -2611,13 +2611,13 @@ class Console(MultilineTextInput):
 - [ ] **Step 4: Rebuild the wheel and run the demo on the emulator to verify the self-test passes**
 
 ```bash
-cd /Users/kattni/Development/pyscribble/packages/toga-console && rm -rf dist && uv build 2>&1 | tail -1 && cd examples/console_demo && LOG=../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-android.log && (../../../../.venv/bin/briefcase run android -r -d @beePhone > "$LOG" 2>&1 & echo $! > "$LOG.pid") && for i in $(seq 1 900); do grep -q -E "SELFTEST|Traceback|BUILD FAILED" "$LOG" && break; sleep 2; done; grep -E "SELFTEST|Traceback|BUILD FAILED" "$LOG" | head -5; kill "$(cat "$LOG.pid")" 2>/dev/null
+cd /Users/kattni/Development/pyscribble/packages/toga-console && rm -rf dist && uv build 2>&1 | tail -1 && cd examples/console_demo && LOG=../../../../.superpowers/sdd/2026-10-07-toga-console-package/demo-android.log && (../../../../.venv/bin/briefcase run android -r -d @beePhone > "$LOG" 2>&1 & echo $! > "$LOG.pid") && for i in $(seq 1 900); do grep -q -E "SELFTEST|Traceback|PyException|BUILD FAILED" "$LOG" && break; sleep 2; done; grep -E "SELFTEST|Traceback|PyException|BUILD FAILED" "$LOG" | head -5; kill "$(cat "$LOG.pid")" 2>/dev/null
 ```
 
-Expected: one line starting `SELFTEST OK native=`. The wheel must be rebuilt before every Android run that follows a package change, and `-r` makes Briefcase reinstall it. Stop the emulator afterwards:
+Expected: one line starting `SELFTEST OK native=`. A startup crash on Android logs as `PyException`, which the loop's grep catches. The wheel must be rebuilt before every Android run that follows a package change, and `-r` makes Briefcase reinstall it. Stop the emulator afterwards, and kill any `adb logcat` process Briefcase left behind:
 
 ```bash
-~/Library/Caches/org.beeware.briefcase/tools/android_sdk/platform-tools/adb emu kill
+~/Library/Caches/org.beeware.briefcase/tools/android_sdk/platform-tools/adb emu kill; pkill -f "adb.*logcat" || true
 ```
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
