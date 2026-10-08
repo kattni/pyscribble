@@ -90,6 +90,9 @@ requires-python = ">= 3.11"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 authors = [{name = "Kattni", email = "hello@kattni.com"}]
+# A coming Toga release recognises official external widgets by this entry; the
+# warning suppression in console.py stays until that release ships.
+maintainers = [{name = "BeeWare Team", email = "team@beeware.org"}]
 keywords = ["gui", "widget", "toga", "console", "terminal", "subprocess"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -1371,7 +1374,7 @@ __all__ = ["Console", "Style", "__version__"]
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `57 passed`. A `RuntimeWarning: Unrecognized official Toga interface` turned into an error means the `factory` filter is missing or misspelled.
+Expected: `58 passed` (36 before, plus 22 new: `test_font_family` collects three). A `RuntimeWarning: Unrecognized official Toga interface` turned into an error means the `factory` filter is missing or misspelled.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed. Format if needed and re-run the tests.
@@ -1743,7 +1746,7 @@ __all__ = ["Attachment", "Console", "Style", "__version__"]
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `68 passed`. If `test_a_real_subprocess_on_both_streams` is the only failure and its value has the three pieces in another order, the child's sleeps were too short for the machine: raise both `time.sleep` values in the script to `0.3` and run again.
+Expected: `69 passed`. If `test_a_real_subprocess_on_both_streams` is the only failure and its value has the three pieces in another order, the child's sleeps were too short for the machine: raise both `time.sleep` values in the script to `0.3` and run again.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed. Format if needed and re-run the tests.
@@ -2134,7 +2137,7 @@ Expected: one line starting `SELFTEST OK native=` whose `native` and `model` val
 Then the package suite and lint, both unchanged by this task but run anyway:
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `68 passed`.
+Expected: `69 passed`.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/ruff check packages/toga-console && .venv/bin/ruff format --check packages/toga-console`
 Expected: `All checks passed!` and no file listed.
@@ -2605,7 +2608,7 @@ BSD-3-Clause.
 - [ ] **Step 2: Run everything**
 
 Run: `cd /Users/kattni/Development/pyscribble/packages/toga-console && ../../.venv/bin/pytest -q -p no:cacheprovider`
-Expected: `68 passed`.
+Expected: `69 passed`.
 
 Run: `cd /Users/kattni/Development/pyscribble && .venv/bin/pytest -q -p no:cacheprovider 2>&1 | tail -1`
 Expected: `202 passed, 9 skipped`.
