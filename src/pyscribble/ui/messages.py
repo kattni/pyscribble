@@ -53,6 +53,15 @@ PAIRING_INSTRUCTIONS = (
     "quickly, press reset again. Keep the board close."
 )
 
+CONSOLE = "Console"
+CONSOLE_NEW = "Console •"
+HIDE_CONSOLE = "Hide console"
+CONSOLE_TITLE = "Console"
+CLEAR = "Clear"
+CONSOLE_PLACEHOLDER = "Nothing from the board yet."
+CONNECTION_LOST_MARKER = "Connection lost."
+RECONNECTED_MARKER = "Reconnected."
+
 KNOWN_ERRORS = (BluetoothError, FileTransferError, NotTextFile, DroppedConnection)
 
 

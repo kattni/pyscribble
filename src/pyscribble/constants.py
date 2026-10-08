@@ -35,3 +35,9 @@ WINDOW_SIZE = (400, 760)
 
 LABEL_WRAP_COLUMNS = 46
 """Where long sentences in labels wrap. Toga's macOS label widens the window to fit a single line."""
+
+EDITOR_FLEX = 3
+"""The code editor's share of the editor screen when the console pane is shown."""
+
+CONSOLE_FLEX = 2
+"""The console pane's share: about twelve monospace lines on a phone."""

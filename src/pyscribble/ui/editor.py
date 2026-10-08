@@ -8,30 +8,35 @@ import toga
 from toga.constants import COLUMN
 from toga_code_editor import CodeEditor, language_for_filename
 
+from pyscribble.constants import EDITOR_FLEX
 from pyscribble.document import Document
 from pyscribble.session import BoardSession, SessionState
 from pyscribble.ui import messages
+from pyscribble.ui.console_pane import ConsolePane
 from pyscribble.ui.topbar import TopBar
 
 log = logging.getLogger(__name__)
 
 
 class EditorScreen:
-    def __init__(self, app, session: BoardSession):
+    def __init__(self, app, session: BoardSession, pane: ConsolePane):
         self.app = app
         self.session = session
+        self.pane = pane
         self.back = toga.Button("Back", on_press=self.on_back)
         self.reload_button = toga.Button("Reload", on_press=self.on_reload)
         self.save_button = toga.Button("Save", on_press=self.on_save)
         self.bar = TopBar(
-            "", left=self.back, right=[self.reload_button, self.save_button]
+            "",
+            left=self.back,
+            right=[pane.toggle, self.reload_button, self.save_button],
         )
         self.editor = CodeEditor(
-            on_change=self.on_change, show_line_numbers=True, flex=1
+            on_change=self.on_change, show_line_numbers=True, flex=EDITOR_FLEX
         )
         self.status = toga.Label("", margin=(6, 12))
         self.widget = toga.Box(
-            children=[self.bar.widget, self.editor, self.status],
+            children=[self.bar.widget, self.editor, pane.widget, self.status],
             direction=COLUMN,
             flex=1,
         )

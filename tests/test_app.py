@@ -1,5 +1,7 @@
 import asyncio
 
+from toga.style.pack import NONE, PACK
+
 from pyscribble.app import PyScribBLE
 from pyscribble.preferences import RememberedBoard, save
 from pyscribble.session import SessionState
@@ -831,3 +833,108 @@ def test_describe_names_the_remedy_for_a_lost_bond():
 
     assert messages.describe(BondLost()) == messages.BOND_LOST
     assert messages.describe(PairingFailed()) == messages.PAIRING_FAILED
+
+
+# --- the console pane -----------------------------------------------------------
+
+
+async def test_console_pane_is_hidden_until_summoned(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    assert pane.widget.style.display == NONE
+    assert pane.toggle.text == "Console"
+    assert pane.toggle in app.editor_screen.bar.widget.children
+    assert pane.widget in app.editor_screen.widget.children
+    assert pane.console.placeholder == "Nothing from the board yet."
+    pane.toggle._impl.simulate_press()
+    assert pane.widget.style.display == PACK
+    assert pane.toggle.text == "Hide console"
+    pane.toggle._impl.simulate_press()
+    assert pane.widget.style.display == NONE
+    assert pane.toggle.text == "Console"
+
+
+async def test_board_output_marks_the_toggle_while_hidden(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    board.console(b"hello from code.py\r\n")
+    await settled()
+    pane.console.flush()
+    assert pane.console.value == "hello from code.py\n"
+    assert pane.toggle.text == "Console •"
+    pane.toggle._impl.simulate_press()
+    assert pane.toggle.text == "Hide console"
+    assert pane.console._impl.shadow == "hello from code.py\n"
+    pane.toggle._impl.simulate_press()
+    assert pane.toggle.text == "Console"  # seen: no dot
+
+
+async def test_output_while_shown_leaves_no_dot(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    pane.toggle._impl.simulate_press()
+    board.console(b"visible\n")
+    await settled()
+    pane.console.flush()
+    assert pane.toggle.text == "Hide console"
+    pane.toggle._impl.simulate_press()
+    assert pane.toggle.text == "Console"
+
+
+async def test_clear_button_empties_the_console(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    board.console(b"gone soon\n")
+    await settled()
+    pane.console.flush()
+    pane.clear_button._impl.simulate_press()
+    assert pane.console.value == ""
+    assert pane.console._impl.shadow == ""
+    board.console(b"still works\n")
+    await settled()
+    pane.console.flush()
+    assert pane.console.value == "still works\n"
+
+
+async def test_scrollback_and_visibility_survive_a_change_of_file(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    pane.toggle._impl.simulate_press()
+    board.console(b"kept\n")
+    await settled()
+    pane.console.flush()
+    app.editor_screen.back._impl.simulate_press()
+    await settled()
+    app.files_screen.files._impl.simulate_selection(
+        index_of(app.files_screen.files, "settings.toml")
+    )
+    await settled()
+    assert app.main_window.content is app.editor_screen.widget
+    assert pane.console.value == "kept\n"
+    assert pane.widget.style.display == PACK
+    assert pane.toggle.text == "Hide console"
+
+
+async def test_output_while_on_the_files_screen_marks_the_toggle(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    pane = app.console_pane
+    app.editor_screen.back._impl.simulate_press()
+    await settled()
+    board.console(b"while away\n")
+    await settled()
+    pane.console.flush()
+    assert pane.toggle.text == "Console •"
+    app.files_screen.files._impl.simulate_selection(0)
+    await settled()
+    assert app.main_window.content is app.editor_screen.widget
+    assert pane.toggle.text == "Console •"
+
+
+async def test_a_board_without_a_console_shows_the_placeholder(make_app, settled):
+    board, app = await open_code_py(make_app, settled, serial=False)
+    pane = app.console_pane
+    assert app.session.state is SessionState.CONNECTED
+    assert app.session.console_reader is None
+    assert pane.console.value == ""
+    assert pane.console.placeholder == "Nothing from the board yet."
+    assert pane.toggle.text == "Console"

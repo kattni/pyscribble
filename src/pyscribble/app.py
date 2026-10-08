@@ -17,6 +17,7 @@ from pyscribble.protocol.client import FileNotFound
 from pyscribble.session import BoardSession, SessionState
 from pyscribble.ui import messages
 from pyscribble.ui.connect import ConnectScreen
+from pyscribble.ui.console_pane import ConsolePane
 from pyscribble.ui.editor import EditorScreen
 from pyscribble.ui.files import FilesScreen
 
@@ -76,7 +77,8 @@ class PyScribBLE(toga.App):
         self.main_window = toga.MainWindow(title=self.formal_name, size=WINDOW_SIZE)
         self.connect_screen = ConnectScreen(self, self.session)
         self.files_screen = FilesScreen(self, self.session)
-        self.editor_screen = EditorScreen(self, self.session)
+        self.console_pane = ConsolePane(self.session)
+        self.editor_screen = EditorScreen(self, self.session, self.console_pane)
         self.commands.add(
             toga.Command(
                 self.on_save_command,
