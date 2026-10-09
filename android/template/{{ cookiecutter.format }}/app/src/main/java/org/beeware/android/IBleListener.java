@@ -5,9 +5,12 @@ package org.beeware.android;
  * interface with a Chaquopy dynamic proxy; methods are called on whichever
  * thread Android raises the event on, so the implementation must not touch
  * shared state before hopping onto its own event loop.
+ *
+ * On Android 12 and 13 a failed read may carry a null or stale value.
  */
 public interface IBleListener {
     void onScanResult(String address, String name, int rssi, String[] serviceUuids);
+    void onScanFailed(int errorCode);
     void onConnected();
     void onDisconnected(int status);
     void onServicesDiscovered(int status);
