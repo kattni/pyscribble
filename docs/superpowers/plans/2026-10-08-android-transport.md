@@ -1883,4 +1883,15 @@ From Terminal, with the Galaxy S24 Ultra on USB with debugging enabled, in this 
 
 ## Done when
 
-The five tasks are committed on `android-transport`; the suite is at `265 passed, 10 skipped`; lint is clean; `briefcase build android` compiles the bridge; and the owner's phone steps are recorded as theirs, with the first `briefcase run android` and the hardware run on the phone still to do.
+The five tasks are committed on `android-transport`; the suite is at `281 passed, 10 skipped` (see the execution notes); lint is clean; `briefcase build android` compiles the bridge; and the owner's phone steps are recorded as theirs, with the first `briefcase run android` and the hardware run on the phone still to do.
+
+## Execution notes (2026-10-09)
+
+Executed inline with a fresh reviewer per task and a whole-plan review at the end. The code deviates from the task text in these places, each ruled during execution:
+
+- **Task 1.** Briefcase merges `requires` across tables, so the console widget moved out of the base table into the macOS and iOS tables as the path and stays a wheel for Android.
+- **Task 2.** Two fix rounds: the receiver is registered exported (the bond broadcast comes from the Bluetooth app); `connect` returns false for a refused request; `disconnect` closes a GATT whose connect never completed and returns false; the GATT field is handled under a lock with events from a replaced GATT dropped; every listener call is caught; `close()` and `onScanFailed(int)` added; API 33 value-carrying writes; the version comments name Android 12L.
+- **Task 3.** `disconnect()` moved in from Task 4 (the brief's `_connect` needed it); a refused connect raises at once; `max_write_length` is capped at 512; a scan failure is logged; `close()` releases the bridge; a cancelled connect abandons the attempt; `_to_bytes(None)` is empty bytes; the threading test runs the loop in debug mode so only a thread-safe post passes. Counts from here on are +7.
+- **Task 4.** Every read, write chunk, and subscribe holds one `asyncio.Lock` per connection; a null-value read failure is pinned end to end. +2.
+- **Task 5.** `tests/pyscribble.py` gains `main()`: pytest on a worker thread on Android, with `-o asyncio_mode=auto` since the phone bundles no pyproject.toml; the hardware fixture releases the transport after any set-up failure and, after the final review, scans once per session; the checklist's lost-bond step has the board forget its bond while the phone keeps it; the README says `briefcase run android -r`.
+- **Final fix wave.** Bluetooth off at connect or during set-up raises `BluetoothOff`; a drop before the link is up abandons the attempt; a bond Android drops under a live link is reported as `BondLost`. The suite ends at `281 passed, 10 skipped`.

@@ -1,7 +1,7 @@
 # PyScribBLE Android Transport Design
 
 **Date:** 2026-10-08
-**Status:** approved in conversation; written for review
+**Status:** approved; amended after execution (2026-10-09) to what shipped
 **Target:** Samsung Galaxy S24 Ultra on Android 15 or 16, and any phone on Android 12 or later
 
 ## 1. Goal
@@ -41,6 +41,7 @@ Two files under `android/template/{{ cookiecutter.format }}/app/src/main/java/or
 | Method | Arguments |
 |---|---|
 | `onScanResult` | `String address, String name, int rssi, String[] serviceUuids` |
+| `onScanFailed` | `int errorCode` |
 | `onConnected` | none |
 | `onDisconnected` | `int status` |
 | `onServicesDiscovered` | `int status` |
@@ -58,8 +59,9 @@ Two files under `android/template/{{ cookiecutter.format }}/app/src/main/java/or
 |---|---|
 | `isEnabled()` | the adapter's enabled state |
 | `startScan()` / `stopScan()` | an unfiltered low-energy scan reporting every result |
-| `connect(String address)` | `getRemoteDevice(address).connectGatt(context, false, callback, TRANSPORT_LE)`; a GATT already open is disconnected and closed first |
-| `disconnect()` | `gatt.disconnect()`; the GATT is closed in the disconnected callback; returns false when nothing is connected, so the caller does not wait |
+| `connect(String address)` | boolean: `getRemoteDevice(address).connectGatt(context, false, callback, TRANSPORT_LE)`, created and published under the bridge's lock; false for a null adapter, a null GATT, or after `close()`, in which case no callback follows; a GATT already open is disconnected and closed first |
+| `disconnect()` | `gatt.disconnect()`; the GATT is closed in the disconnected callback; returns false when nothing is connected, and also when the connect never completed (Android sends no callback for a cancelled pending connect, so that GATT is closed here), so the caller does not wait |
+| `close()` | releases the scan, the GATT, and the broadcast receiver in nested try/finally; idempotent; `connect` and `startScan` refuse afterwards |
 | `discoverServices()` | `gatt.discoverServices()`, returning its boolean |
 | `characteristicUuids()` | every discovered characteristic UUID as strings, so Python can check for the file-transfer service |
 | `requestMtu(int mtu)` | `gatt.requestMtu(mtu)`, returning its boolean |
@@ -70,7 +72,7 @@ Two files under `android/template/{{ cookiecutter.format }}/app/src/main/java/or
 
 Every operation that returns false makes the transport raise `BluetoothError` at once instead of waiting for a callback that will never come. `onDescriptorWrite` carries the UUID of the descriptor's characteristic.
 
-Inside, a private `ScanCallback` subclass forwards results; a private `BluetoothGattCallback` subclass forwards connection state, discovery, reads, writes, descriptor writes, MTU, and changed values, overriding both the pre-33 and the API 33 `onCharacteristicChanged` signatures so values arrive on every supported version; and a `BroadcastReceiver` registered for `BluetoothAdapter.ACTION_STATE_CHANGED` and `BluetoothDevice.ACTION_BOND_STATE_CHANGED` forwards those two. The bridge holds at most one GATT connection; a second `connect` while one is open disconnects the first. No UUID or protocol knowledge lives in Java.
+The one GATT reference is volatile, read once per method, swapped and cleared under a lock, and every callback from a GATT that is not current is dropped; every listener call is wrapped so an exception on the main thread cannot end the app; on API 33 and later writes and descriptor writes use the value-carrying calls, so a notification on the same characteristic cannot replace a pending write's buffer. Inside, a private `ScanCallback` subclass forwards results; a private `BluetoothGattCallback` subclass forwards connection state, discovery, reads, writes, descriptor writes, MTU, and changed values, overriding both the pre-33 and the API 33 `onCharacteristicChanged` signatures so values arrive on every supported version; and a `BroadcastReceiver` registered exported (both are protected broadcasts; the bond one comes from the Bluetooth app, which a non-exported receiver would never hear) for `BluetoothAdapter.ACTION_STATE_CHANGED` and `BluetoothDevice.ACTION_BOND_STATE_CHANGED` forwards those two. The bridge holds at most one GATT connection; a second `connect` while one is open disconnects the first. No UUID or protocol knowledge lives in Java.
 
 ## 6. Transport behaviour
 
@@ -78,19 +80,19 @@ Inside, a private `ScanCallback` subclass forwards results; a private `Bluetooth
 
 **Scanning.** Unfiltered, as on the Mac, because a bonded board advertises its name and no services. Each result becomes `Device(id=address, name=name or None, rssi=rssi)`; the session's `_is_board` does the filtering, as today.
 
-**Connecting.** `connect(device, timeout)` and `reconnect(device_id, timeout)` both call `bridge.connect(address)` and await `onConnected` within the timeout; `ConnectTimeout` on expiry, after a `disconnect()` to abandon the attempt. After connecting: `discoverServices()` awaited on `onServicesDiscovered` (a non-zero status is a `BluetoothError`; a missing file-transfer service is `ServiceNotFound`), then `requestMtu(517)` awaited on `onMtuChanged`; `max_write_length` is the granted MTU less three, and 20 if the request fails. The bond state at connect time is recorded with `isBonded(address)`.
+**Connecting.** `connect(device, timeout)` and `reconnect(device_id, timeout)` first raise `BluetoothOff` when the adapter is off, then call `bridge.connect(address)`: a refusal raises `ConnectTimeout` at once (`BluetoothOff` when the adapter is off); otherwise they await `onConnected` within the timeout. Expiry, cancellation (the connect screen's "choose a different board"), and a drop or adapter-off before the link is up all abandon the attempt (the connection is marked closed and the bridge asked to disconnect), raising `ConnectTimeout`, `CancelledError`, or the adapter's own error. After connecting: `discoverServices()` awaited on `onServicesDiscovered` (a non-zero status is a `BluetoothError`; a missing file-transfer service is `ServiceNotFound`), then `requestMtu(517)` awaited on `onMtuChanged`; `max_write_length` is the granted MTU less three, capped at 512 (the ATT attribute limit), and 20 if the request fails or is refused. The bond state at connect time is recorded with `isBonded(address)`.
 
-**Reads and writes.** `read` awaits `onCharacteristicRead` for the UUID. `write` sends with `writeNoResponse` and awaits `onCharacteristicWrite` before returning, so the next write never races the stack; a write larger than `max_write_length` is the caller's error, as today.
+**Reads and writes.** Android allows one outstanding GATT operation per connection across characteristics, so every read, write chunk, and subscribe holds one `asyncio.Lock` per connection until its callback. A null value from Java (a failed read on Android 12 and 12L) becomes empty bytes. `read` awaits `onCharacteristicRead` for the UUID. `write` sends with `writeNoResponse` and awaits `onCharacteristicWrite` before returning, so the next write never races the stack; a write larger than `max_write_length` is the caller's error, as today.
 
 **Subscribing.** `subscribe` calls `setNotify(..., true)` and awaits `onDescriptorWrite`; values then arrive through `onCharacteristicChanged` to the registered callback. Android bonds on this first access to the encrypted characteristic, showing its pairing dialog.
 
-**Errors.** GATT statuses map onto the existing errors: `GATT_INSUFFICIENT_AUTHENTICATION` (5), `GATT_INSUFFICIENT_ENCRYPTION` (15), and `GATT_AUTH_FAIL` (137) are `BondLost` when the device was bonded at connect time and `PairingFailed` otherwise; any other non-zero status is `BluetoothError` with the status in its text. `onDisconnected` on an open connection fires `on_disconnect(Disconnected(...))` once, fails every pending future, and closes the GATT; a requested `disconnect()` fires `on_disconnect(None)`. `onAdapterStateChanged` below `STATE_ON` fails pending connects with `BluetoothOff`, ends open connections with `BluetoothError("Bluetooth is off")`, and clears known devices, as the macOS transport does; back at `STATE_ON` a requested scan is re-issued.
+**Errors.** GATT statuses map onto the existing errors: `GATT_INSUFFICIENT_AUTHENTICATION` (5), `GATT_INSUFFICIENT_ENCRYPTION` (15), and `GATT_AUTH_FAIL` (137) are `BondLost` when the device was bonded at connect time and `PairingFailed` otherwise; any other non-zero status is `BluetoothError` with the status in its text. A bond broadcast reporting `BOND_BONDED` to `BOND_NONE` for the live link's address marks the connection, and whatever fails next is `BondLost`, since Android itself dropped the key the board refused. `onDisconnected` on an open connection fires `on_disconnect(Disconnected(...))` once, fails every pending future, and closes the GATT; a requested `disconnect()` fires `on_disconnect(None)`. `onAdapterStateChanged` below `STATE_ON` fails pending connects and set-up with `BluetoothOff` itself, ends open connections with `Disconnected("Bluetooth is off")`, and clears known devices, as the macOS transport does; back at `STATE_ON` a requested scan is re-issued.
 
 **Threads.** Every listener method posts to the loop; futures are resolved only on the loop; the bridge's methods are called from the loop thread, which Android accepts for GATT operations.
 
 ## 7. Packaging
 
-`pyproject.toml` gains:
+Briefcase merges `requires` cumulatively across the base, platform, and format tables, and Gradle refuses a source directory, so the console widget is declared per platform: the base table's `requires` is empty, the macOS and iOS tables require `./packages/toga-console` (an editable install for `briefcase dev`), and the Android table requires the wheel:
 
 ```toml
 [tool.briefcase.app.pyscribble.android]
@@ -106,13 +108,13 @@ build_gradle_dependencies = [
 ]
 ```
 
-The wheel path is relative to the project root and is verified against the demo's working form in the plan's first task, as is the `template` path. The wheel is rebuilt with `uv build` in `packages/toga-console` whenever the package changes. `android/template/README.md` says where the copy came from (the `v0.4.5` tag of `beeware/briefcase-android-gradle-template`), that only the two Java files are additions, and that refreshing it is a re-copy plus those two files. The template's `.git` directory is not copied.
+The wheel path is relative to the project root and is verified against the demo's working form in the plan's first task, as is the `template` path. The wheel is rebuilt with `uv build` in `packages/toga-console` whenever the package changes. `android/template/VENDORED.md` says where the copy came from (the `v0.4.5` tag of `beeware/briefcase-android-gradle-template`), that only the two Java files are additions, and that refreshing it is a re-copy plus those two files. The template's `.git` directory is not copied. After rebuilding the wheel, `briefcase run android -r` installs it and rebuilds.
 
 ## 8. Testing
 
 **Desktop, in the normal suite.** `tests/test_android.py` tests `AndroidTransport` against `FakeBridge`, a Python stand-in for the Java class that records calls and lets a test deliver listener events, including from a worker thread. The transport receives a fake permission requester and activity through the same injection. Covered: permissions granted and denied; the adapter off at start and mid-session; scan results becoming devices and reaching the session's filter; connect and reconnect by address, with timeout; discovery failure and a board without the service; the MTU arithmetic including a failed request; subscribe with its descriptor write; write flow control; every row of the status mapping, with and without a bond; a drop firing `on_disconnect` once and failing pending futures; a requested disconnect firing `None`; events delivered from another thread landing on the loop. The fake board and the session tests are untouched.
 
-**On the phone.** The hardware suite in `tests/hardware/test_board.py` runs unchanged except that its transport fixture picks `AndroidTransport` when `toga.platform.current_platform == "android"`. Command: `briefcase run android --test -d <serial> -- -m hardware --board CIRCUITPY5919`, from Terminal.
+**On the phone.** The hardware suite in `tests/hardware/test_board.py` runs with three changes: its transport fixture picks `AndroidTransport` when `toga.platform.current_platform == "android"`, it scans for the board once per session and reconnects to the remembered device afterwards (Android blocks an app's sixth scan start within 30 seconds), and it releases the transport after every test. Briefcase's test entry, `tests/pyscribble.py`, runs pytest on a worker thread on Android (the activity runs the entry inside `onCreate`, and scan results are posted to the main Looper) and passes `-o asyncio_mode=auto`, because the phone bundles no `pyproject.toml`. The run needs the app to have been run once, allowed Nearby devices, and paired with the board. Command: `briefcase run android --test -d <serial> -- -m hardware --board CIRCUITPY5919`, from Terminal.
 
 **Manual checks.** `docs/manual-checks.md` gains an Android section: first launch asks for Nearby devices (allow, and once deny to see the Settings sentence); the first connect shows Android's pairing dialog; then the Editing and Console steps as on the iPad; Bluetooth off mid-session shows "turn on Bluetooth" and recovers after it is back on.
 
@@ -123,8 +125,8 @@ No new sentences. Permission refusal, Bluetooth off, pairing failure, lost bond,
 ## 10. Constants
 
 - Permissions requested: `android.permission.BLUETOOTH_SCAN`, `android.permission.BLUETOOTH_CONNECT`.
-- MTU requested: 517; `max_write_length = mtu - 3`, fallback 20.
-- GATT statuses mapped to pairing errors: 5, 15, 137. Adapter states: `STATE_ON = 12`. Bond states: `BOND_BONDED = 12`.
+- MTU requested: 517; `max_write_length = min(max(20, mtu - 3), 512)`, fallback 20.
+- GATT statuses mapped to pairing errors: 5, 15, 137. Adapter states: `STATE_ON = 12`. Bond states: `BOND_NONE = 10`, `BOND_BONDED = 12`.
 - Client characteristic configuration descriptor: `00002902-0000-1000-8000-00805f9b34fb`.
 - Briefcase: `min_os_version = "31"`, template path `android/template`.
 
