@@ -1,0 +1,137 @@
+# PyScribBLE Android Transport Design
+
+**Date:** 2026-10-08
+**Status:** approved in conversation; written for review
+**Target:** Samsung Galaxy S24 Ultra on Android 15 or 16, and any phone on Android 12 or later
+
+## 1. Goal
+
+Run PyScribBLE on Android, the app's real target, with the same behaviour as on macOS and iPadOS: find the board, pair, list and edit its files, keep the serial console, reconnect quietly after a drop. The only new code is a Bluetooth Low Energy transport for Android that satisfies the transport contract the session already uses, plus the packaging that puts the app on the phone.
+
+## 2. Decisions made
+
+- **Java bridge in a vendored Briefcase template** (option 2 of three). Android's `ScanCallback` and `BluetoothGattCallback` are abstract classes, and Chaquopy's dynamic proxies can only implement Java interfaces, while the Briefcase Android template's Java is fixed and Briefcase 0.4.5 has no way to add Gradle content. A small Java class in the app's own copy of the template subclasses the two callbacks and forwards every event to a Java interface that Python implements. The alternatives, a Maven library with interface-based callbacks (RxAndroidBle) and upstream Chaquopy static-proxy support in Briefcase, stay open for later.
+- **The template is vendored in this repository**, not forked on GitHub: `android/template/` is a copy of the official template at the Briefcase 0.4.5 tag, unchanged except for the two added Java files.
+- **Android 12 (API 31) and later only.** One permission model: `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT`, asked at runtime as "Nearby devices", no location permission. The minimum SDK is enforced by Briefcase configuration, `min_os_version = "31"` in the app's Android table, which the template's Gradle file reads as `minSdkVersion`; the template itself is not edited for it.
+
+## 3. Facts the design depends on
+
+- Briefcase 0.4.5 copies every key of the app's config table into the template context (`create.py`, `output_format_template_context`), so `min_os_version`, `base_theme`, and `build_gradle_dependencies` reach the template without Briefcase code knowing them.
+- The app's existing `permission.bluetooth` setting makes Briefcase emit `BLUETOOTH_SCAN` (flagged `neverForLocation`), `BLUETOOTH_CONNECT`, and the pre-31 legacy permissions capped at SDK 30 (`platforms/android/gradle.py`).
+- Toga's Android app implementation exposes `request_permissions(permissions, on_complete)` and `_native_checkSelfPermission(permission)` (`toga_android/app.py`), and the activity is `toga.App.app._impl.native`.
+- Toga hands a Python object to Java as a `dynamic_proxy` of a Java interface (`MainActivity.setPythonApp(self)`); Chaquopy calls the proxy's methods on whichever Java thread raises the event.
+- The project's Briefcase test entry `tests/pyscribble.py` passes its command-line arguments to pytest, and Briefcase's test mode runs `tests.pyscribble` as the main module, so `briefcase run android --test -d <serial> -- -m hardware --board CIRCUITPY5919` runs the hardware suite on the phone.
+- CircuitPython's BLE address is a static random address derived from the chip, stable across resets and re-flashes, so it serves as the board's identifier; its notifications are up to 512 bytes, so the MTU must be raised; the transfer characteristic requires encryption, and Android bonds on the first access to it with the system's pairing dialog.
+- Gradle refuses a path requirement that is a source directory, so the console package is required as its built wheel, as the console demo does.
+
+## 4. Architecture
+
+`src/pyscribble/ble/android.py` holds `AndroidTransport` and `AndroidConnection`, implementing the contract in `src/pyscribble/ble/transport.py` exactly as `CoreBluetoothTransport` does: `wait_ready`, `start_scan`, `stop_scan`, `connect`, `reconnect`; and on a connection `read`, `write`, `subscribe`, `disconnect`, `max_write_length`, `on_disconnect`, and `device`. `pyscribble.app.default_transport` returns it when `toga.platform.current_platform == "android"`. Nothing above the transport changes.
+
+The transport owns one `BleBridge` Java object and one listener: a Python class implementing the Java interface `IBleListener` through `java.dynamic_proxy`. Every listener method converts its arguments to Python values (`bytes(value)` for byte arrays, `str` for UUIDs and addresses) and posts a bound method onto the Toga event loop with `loop.call_soon_threadsafe`; no transport state is touched on a Java thread. This is the same pattern as the macOS transport's `_post` from its dispatch queue.
+
+The transport is built with two injection points, `AndroidTransport(loop, *, bridge_factory=None, permissions=None)`: the bridge factory, whose default imports the Java class and builds it with the activity and the listener, and a permissions object with `check(permission) -> bool` and `request(permissions, on_complete)`, whose default wraps Toga's Android app implementation. Tests inject fakes for both.
+
+## 5. The Java bridge
+
+Two files under `android/template/{{ cookiecutter.format }}/app/src/main/java/org/beeware/android/`, in the template's existing package.
+
+`IBleListener`, an interface of event methods, all `void`:
+
+| Method | Arguments |
+|---|---|
+| `onScanResult` | `String address, String name, int rssi, String[] serviceUuids` |
+| `onConnected` | none |
+| `onDisconnected` | `int status` |
+| `onServicesDiscovered` | `int status` |
+| `onCharacteristicRead` | `String uuid, byte[] value, int status` |
+| `onCharacteristicWrite` | `String uuid, int status` |
+| `onCharacteristicChanged` | `String uuid, byte[] value` |
+| `onDescriptorWrite` | `String uuid, int status` |
+| `onMtuChanged` | `int mtu, int status` |
+| `onAdapterStateChanged` | `int state` |
+| `onBondStateChanged` | `String address, int state, int previousState` |
+
+`BleBridge`, constructed with the activity and the listener, with these public methods:
+
+| Method | Effect |
+|---|---|
+| `isEnabled()` | the adapter's enabled state |
+| `startScan()` / `stopScan()` | an unfiltered low-energy scan reporting every result |
+| `connect(String address)` | `getRemoteDevice(address).connectGatt(context, false, callback, TRANSPORT_LE)` |
+| `disconnect()` | `gatt.disconnect()` then `gatt.close()` after the disconnected callback |
+| `discoverServices()` | `gatt.discoverServices()` |
+| `requestMtu(int mtu)` | `gatt.requestMtu(mtu)` |
+| `read(String serviceUuid, String uuid)` | `gatt.readCharacteristic(...)` |
+| `writeNoResponse(String serviceUuid, String uuid, byte[] value)` | a write with `WRITE_TYPE_NO_RESPONSE` |
+| `setNotify(String serviceUuid, String uuid, boolean enabled)` | `setCharacteristicNotification` followed by writing the client characteristic configuration descriptor (`00002902-…`) to enable or disable notifications |
+| `isBonded(String address)` | whether the device's bond state is `BOND_BONDED` |
+
+Inside, a private `ScanCallback` subclass forwards results; a private `BluetoothGattCallback` subclass forwards connection state, discovery, reads, writes, descriptor writes, MTU, and changed values, overriding both the pre-33 and the API 33 `onCharacteristicChanged` signatures so values arrive on every supported version; and a `BroadcastReceiver` registered for `BluetoothAdapter.ACTION_STATE_CHANGED` and `BluetoothDevice.ACTION_BOND_STATE_CHANGED` forwards those two. The bridge holds at most one GATT connection; a second `connect` while one is open disconnects the first. No UUID or protocol knowledge lives in Java.
+
+## 6. Transport behaviour
+
+**Readiness.** `wait_ready` checks `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` with `checkSelfPermission`; if either is missing it requests both through Toga's `request_permissions` and awaits the result on a future. Any refusal raises `BluetoothUnauthorized`. Then `isEnabled()` false raises `BluetoothOff`. The connect screen already turns these into its "allow Bluetooth in Settings" and "turn on Bluetooth" sentences with Retry.
+
+**Scanning.** Unfiltered, as on the Mac, because a bonded board advertises its name and no services. Each result becomes `Device(id=address, name=name or None, rssi=rssi)`; the session's `_is_board` does the filtering, as today.
+
+**Connecting.** `connect(device, timeout)` and `reconnect(device_id, timeout)` both call `bridge.connect(address)` and await `onConnected` within the timeout; `ConnectTimeout` on expiry, after a `disconnect()` to abandon the attempt. After connecting: `discoverServices()` awaited on `onServicesDiscovered` (a non-zero status is a `BluetoothError`; a missing file-transfer service is `ServiceNotFound`), then `requestMtu(517)` awaited on `onMtuChanged`; `max_write_length` is the granted MTU less three, and 20 if the request fails. The bond state at connect time is recorded with `isBonded(address)`.
+
+**Reads and writes.** `read` awaits `onCharacteristicRead` for the UUID. `write` sends with `writeNoResponse` and awaits `onCharacteristicWrite` before returning, so the next write never races the stack; a write larger than `max_write_length` is the caller's error, as today.
+
+**Subscribing.** `subscribe` calls `setNotify(..., true)` and awaits `onDescriptorWrite`; values then arrive through `onCharacteristicChanged` to the registered callback. Android bonds on this first access to the encrypted characteristic, showing its pairing dialog.
+
+**Errors.** GATT statuses map onto the existing errors: `GATT_INSUFFICIENT_AUTHENTICATION` (5), `GATT_INSUFFICIENT_ENCRYPTION` (15), and `GATT_AUTH_FAIL` (137) are `BondLost` when the device was bonded at connect time and `PairingFailed` otherwise; any other non-zero status is `BluetoothError` with the status in its text. `onDisconnected` on an open connection fires `on_disconnect(Disconnected(...))` once, fails every pending future, and closes the GATT; a requested `disconnect()` fires `on_disconnect(None)`. `onAdapterStateChanged` below `STATE_ON` fails pending connects with `BluetoothOff`, ends open connections with `BluetoothError("Bluetooth is off")`, and clears known devices, as the macOS transport does; back at `STATE_ON` a requested scan is re-issued.
+
+**Threads.** Every listener method posts to the loop; futures are resolved only on the loop; the bridge's methods are called from the loop thread, which Android accepts for GATT operations.
+
+## 7. Packaging
+
+`pyproject.toml` gains:
+
+```toml
+[tool.briefcase.app.pyscribble.android]
+template = "android/template"
+min_os_version = "31"
+requires = [
+    "./packages/toga-console/dist/toga_console-0.1.0.dev0-py3-none-any.whl",
+    "toga-android ~= 0.5.7",
+]
+base_theme = "Theme.MaterialComponents.Light.DarkActionBar"
+build_gradle_dependencies = [
+    "com.google.android.material:material:1.12.0",
+]
+```
+
+The wheel path is relative to the project root and is verified against the demo's working form in the plan's first task, as is the `template` path. The wheel is rebuilt with `uv build` in `packages/toga-console` whenever the package changes. `android/template/README.md` says where the copy came from (the `v0.4.5` tag of `beeware/briefcase-android-gradle-template`), that only the two Java files are additions, and that refreshing it is a re-copy plus those two files. The template's `.git` directory is not copied.
+
+## 8. Testing
+
+**Desktop, in the normal suite.** `tests/test_android.py` tests `AndroidTransport` against `FakeBridge`, a Python stand-in for the Java class that records calls and lets a test deliver listener events, including from a worker thread. The transport receives a fake permission requester and activity through the same injection. Covered: permissions granted and denied; the adapter off at start and mid-session; scan results becoming devices and reaching the session's filter; connect and reconnect by address, with timeout; discovery failure and a board without the service; the MTU arithmetic including a failed request; subscribe with its descriptor write; write flow control; every row of the status mapping, with and without a bond; a drop firing `on_disconnect` once and failing pending futures; a requested disconnect firing `None`; events delivered from another thread landing on the loop. The fake board and the session tests are untouched.
+
+**On the phone.** The hardware suite in `tests/hardware/test_board.py` runs unchanged except that its transport fixture picks `AndroidTransport` when `toga.platform.current_platform == "android"`. Command: `briefcase run android --test -d <serial> -- -m hardware --board CIRCUITPY5919`, from Terminal.
+
+**Manual checks.** `docs/manual-checks.md` gains an Android section: first launch asks for Nearby devices (allow, and once deny to see the Settings sentence); the first connect shows Android's pairing dialog; then the Editing and Console steps as on the iPad; Bluetooth off mid-session shows "turn on Bluetooth" and recovers after it is back on.
+
+## 9. Errors and messages
+
+No new sentences. Permission refusal, Bluetooth off, pairing failure, lost bond, a drop, and the quiet reconnect all use the connect screen's existing sentences and the session's existing behaviour, which live above the transport.
+
+## 10. Constants
+
+- Permissions requested: `android.permission.BLUETOOTH_SCAN`, `android.permission.BLUETOOTH_CONNECT`.
+- MTU requested: 517; `max_write_length = mtu - 3`, fallback 20.
+- GATT statuses mapped to pairing errors: 5, 15, 137. Adapter states: `STATE_ON = 12`. Bond states: `BOND_BONDED = 12`.
+- Client characteristic configuration descriptor: `00002902-0000-1000-8000-00805f9b34fb`.
+- Briefcase: `min_os_version = "31"`, template path `android/template`.
+
+## 11. Risks
+
+- A relative `template` path may need to be absolute or project-root-relative in a form Briefcase accepts; the plan's first task proves the create step before any Java is written.
+- Chaquopy's handling of `String[]` and `byte[]` arguments into a dynamic proxy is routine but unverified in this project; the first bridge test on the phone is a scan.
+- Samsung's Bluetooth stack is known to report status 133 on connect under load; the transport treats it as `BluetoothError` and the session's reconnect retries.
+- The Java bridge is compiled by Gradle on every create; a Java error surfaces only at `briefcase build android`, not in the desktop suite.
+
+## 12. Out of scope
+
+Android before 12; keeping the link with the screen off or the app in the background; forgetting a bond from inside the app; turning Bluetooth on from the app; the emulator; the Rx and static-proxy alternatives.
