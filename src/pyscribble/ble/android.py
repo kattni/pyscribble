@@ -66,7 +66,10 @@ def _fail(future: asyncio.Future | None, error: Exception) -> None:
 
 
 def _to_bytes(value) -> bytes:
-    # A Java byte[] arrives as a Chaquopy array of signed bytes.
+    # A Java byte[] arrives as a Chaquopy array of signed bytes; a failed read on
+    # Android 12 and 12L carries none at all.
+    if value is None:
+        return b""
     try:
         return bytes(value)
     except TypeError, ValueError:
@@ -312,6 +315,11 @@ class AndroidTransport:
             raise ConnectTimeout(
                 f"no answer from {self._names.get(address) or address} in {timeout:.0f} s"
             ) from None
+        except asyncio.CancelledError:
+            # The session cancels a connect when the user chooses another board:
+            # the attempt or the link must not stay alive with no owner.
+            connection._abandon()
+            raise
         try:
             await asyncio.wait_for(connection._setup(), timeout)
         except TimeoutError:
@@ -319,6 +327,9 @@ class AndroidTransport:
             raise ConnectTimeout("service discovery timed out") from None
         except BluetoothError:
             await connection.disconnect()
+            raise
+        except asyncio.CancelledError:
+            connection._abandon()
             raise
         return connection
 

@@ -253,6 +253,9 @@ async def test_stop_scan_stops_forwarding():
 
 
 async def test_events_from_another_thread_reach_the_loop():
+    # Debug mode makes a plain call_soon from another thread raise, so this test
+    # can only pass through call_soon_threadsafe.
+    asyncio.get_running_loop().set_debug(True)
     transport, bridge, _ = make()
     found = []
     transport.start_scan(found.append)
@@ -403,3 +406,38 @@ async def test_close_releases_the_bridge():
     transport, bridge, _ = make()
     transport.close()
     assert bridge.calls == [("close",)]
+
+
+# --- from the Task 3 review: cancellation and a null value -----------------------
+
+
+async def test_cancelling_a_connect_before_the_link_is_up_abandons_it():
+    transport, bridge, _ = make()
+    task = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
+    await settle()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert bridge.calls == [("connect", ADDRESS), ("disconnect",)]
+    assert transport._connection._closed
+
+
+async def test_cancelling_a_connect_during_set_up_closes_the_link():
+    transport, bridge, _ = make()
+    task = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
+    await settle()
+    bridge.events.connected()
+    await settle()
+    assert bridge.calls[-1] == ("discoverServices",)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert bridge.calls[-1] == ("disconnect",)
+    assert transport._connection._closed
+
+
+def test_a_null_value_from_the_bridge_becomes_empty_bytes():
+    from pyscribble.ble.android import _to_bytes
+
+    assert _to_bytes(None) == b""  # a failed read on Android 12 carries no value
+    assert _to_bytes([-1, 2]) == b"\xff\x02"  # a Java byte[] arrives signed
