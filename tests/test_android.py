@@ -217,7 +217,9 @@ async def test_scan_results_become_devices():
     transport, bridge, _ = make()
     found = []
     transport.start_scan(found.append)
-    bridge.events.scan_result(ADDRESS, "CIRCUITPY5919", -60, [str(TRANSFER_CHARACTERISTIC)])
+    bridge.events.scan_result(
+        ADDRESS, "CIRCUITPY5919", -60, [str(TRANSFER_CHARACTERISTIC)]
+    )
     await settle()
     assert found == [
         Device(

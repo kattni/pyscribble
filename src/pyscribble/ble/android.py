@@ -69,7 +69,7 @@ def _to_bytes(value) -> bytes:
     # A Java byte[] arrives as a Chaquopy array of signed bytes.
     try:
         return bytes(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return bytes(b & 0xFF for b in value)
 
 
@@ -417,7 +417,9 @@ class AndroidConnection:
         try:
             await asyncio.wait_for(asyncio.shield(self._close_future), CONNECT_TIMEOUT)
         except TimeoutError:
-            log.warning("no disconnect callback from Android; treating the link as closed")
+            log.warning(
+                "no disconnect callback from Android; treating the link as closed"
+            )
             self._handle_disconnect(None)
 
     # --- events, already on the loop ---
@@ -429,7 +431,10 @@ class AndroidConnection:
         if status == _GATT_SUCCESS:
             _resolve(self._discovery, None)
         else:
-            _fail(self._discovery, BluetoothError(f"service discovery failed: GATT status {status}"))
+            _fail(
+                self._discovery,
+                BluetoothError(f"service discovery failed: GATT status {status}"),
+            )
 
     def _mtu_changed(self, mtu: int, status: int) -> None:
         if status != _GATT_SUCCESS:
@@ -455,7 +460,9 @@ class AndroidConnection:
             failure = (
                 error
                 if isinstance(error, BluetoothOff)
-                else ConnectTimeout(str(error) if error else "the board closed the link")
+                else ConnectTimeout(
+                    str(error) if error else "the board closed the link"
+                )
             )
             self._connected.set_exception(failure)
             return
