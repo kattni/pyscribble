@@ -248,13 +248,20 @@ class CoreBluetoothTransport:
                 self._manager.scanForPeripheralsWithServices(None, options=None)
             return
         # Below powered on, every peripheral this manager handed out is invalid.
+        # The error names the cause, so a connect caught by it tells the user
+        # to allow Bluetooth or to turn it on, whichever applies.
+        error = (
+            BluetoothUnauthorized("Bluetooth permission was revoked")
+            if state == _STATE_UNAUTHORIZED
+            else BluetoothOff("Bluetooth is off")
+        )
         connections, self._connections = self._connections, {}
         for connection in connections.values():
-            connection._handle_disconnect(BluetoothOff("Bluetooth is off"))
+            connection._handle_disconnect(error)
         futures, self._connect_futures = self._connect_futures, {}
         for future in futures.values():
             if not future.done():
-                future.set_exception(BluetoothOff())
+                future.set_exception(error)
         self._peripherals.clear()
         self._names.clear()
 
@@ -419,6 +426,8 @@ class CoreBluetoothConnection:
             raise ServiceNotFound("the board does not offer the file transfer service")
 
     def _services_discovered(self, description: str | None) -> None:
+        if self._closed:
+            return  # an abandoned connect: the peripheral is no longer ours to ask
         if description is not None:
             self._fail_discovery(BluetoothError(description))
             return
@@ -431,6 +440,8 @@ class CoreBluetoothConnection:
             self._peripheral.discoverCharacteristics(None, forService=service)
 
     def _characteristics_discovered(self, service, description: str | None) -> None:
+        if self._closed:
+            return
         if description is not None:
             self._fail_discovery(BluetoothError(description))
             return
@@ -450,7 +461,9 @@ class CoreBluetoothConnection:
 
     def _abandon(self) -> None:
         """Give up on a connect cancelled during discovery: the link is up, so ask
-        CoreBluetooth to drop it; its report then stops at the closed guard."""
+        CoreBluetooth to drop it. The transport has already forgotten this
+        connection, so the drop's report finds nothing; the flag keeps a discovery
+        report already on its way from asking the dropped peripheral anything."""
         self._closed = True
         self._transport._manager.cancelPeripheralConnection(self._peripheral)
 
@@ -577,8 +590,13 @@ class CoreBluetoothConnection:
                     failure or Disconnected("the connection was closed")
                 )
         # Discovery still running: the connect itself fails, with the adapter's
-        # own error when that is the cause, so the app says "turn on Bluetooth".
-        setup_failure = error if isinstance(error, BluetoothOff) else failure
+        # own error when that is the cause, so the app says "turn on Bluetooth"
+        # or "allow Bluetooth" rather than "couldn't connect".
+        setup_failure = (
+            error
+            if isinstance(error, (BluetoothOff, BluetoothUnauthorized))
+            else failure
+        )
         self._fail_discovery(setup_failure or Disconnected("the connection was closed"))
         self._reads.clear()
         self._notify_requests.clear()

@@ -274,11 +274,6 @@ public class BleBridge {
      * and the adapter-state broadcast says when it is back.
      */
     public boolean startScan() {
-        synchronized (lock) {
-            if (closed) {
-                return false;
-            }
-        }
         BluetoothLeScanner scanner = adapter == null ? null : adapter.getBluetoothLeScanner();
         if (scanner == null) {
             return false;
@@ -286,11 +281,18 @@ public class BleBridge {
         ScanSettings settings = new ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build();
-        try {
-            scanner.startScan(null, settings, scanCallback);
-        } catch (IllegalStateException e) {
-            Log.w(TAG, "starting the scan failed", e);  // the adapter went off meanwhile
-            return false;
+        // Checked and started under the lock, like connect(), so a close() cannot
+        // slip between the check and the start and leave a scan feeding a dead bridge.
+        synchronized (lock) {
+            if (closed) {
+                return false;
+            }
+            try {
+                scanner.startScan(null, settings, scanCallback);
+            } catch (IllegalStateException e) {
+                Log.w(TAG, "starting the scan failed", e);  // the adapter went off meanwhile
+                return false;
+            }
         }
         return true;
     }
@@ -352,9 +354,12 @@ public class BleBridge {
     }
 
     /**
-     * Ask Android to drop the link; true when a disconnected callback will follow.
-     * False when nothing is connected, or when the connect never completed: Android
-     * sends no callback for a cancelled pending connect, so that GATT is closed here.
+     * Ask Android to drop the link; true when a disconnected callback will follow
+     * and is worth waiting for. False when there is nothing to wait for: nothing is
+     * connected, or the connect never completed (Android sends no callback for a
+     * cancelled pending connect, so that GATT is closed here). A report already on
+     * its way when the GATT was let go can still arrive after a false; the listener
+     * drops it.
      */
     public boolean disconnect() {
         BluetoothGatt g;
@@ -391,9 +396,9 @@ public class BleBridge {
             connectedSeen = false;
         }
         try {
-            stopScan();  // throws if the adapter left STATE_ON meanwhile
+            stopScan();  // handles the adapter having left STATE_ON meanwhile
         } catch (RuntimeException e) {
-            Log.w(TAG, "stopping the scan failed", e);
+            Log.w(TAG, "stopping the scan failed", e);  // anything else: still release the rest
         } finally {
             try {
                 if (g != null) {

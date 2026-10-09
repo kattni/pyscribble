@@ -67,9 +67,15 @@ class StubPeripheral:
         self.delegate = None
         self.cancelled = 0
         self.discoveries = 0
+        self.services_asked = 0
 
     def discoverServices(self, services):
         self.discoveries += 1
+
+    @property
+    def services(self):
+        self.services_asked += 1
+        return []
 
     def maximumWriteValueLengthForType(self, kind):
         return self.write_length
@@ -254,6 +260,26 @@ async def test_cancelling_a_connect_during_discovery_closes_the_link():
         await task
     assert transport._manager.cancelled == 1
     assert transport._connections == {}  # the link is not left up with no owner
+    # A discovery report already on its way lands on the abandoned connection,
+    # which must not go back to the dropped peripheral for its services.
+    connection = peripheral.delegate.connection
+    connection._services_discovered(None)
+    assert peripheral.services_asked == 0
+
+
+async def test_a_revoked_permission_during_discovery_raises_unauthorized():
+    from pyscribble.ble.transport import BluetoothUnauthorized
+
+    transport = make_transport()
+    transport._state_changed(5)
+    peripheral = StubPeripheral(state=2)
+    task = asyncio.ensure_future(transport._connect_peripheral(peripheral, 5))
+    await settle()
+    transport._connected(peripheral)
+    await settle()
+    transport._state_changed(3)  # unauthorized: "allow Bluetooth", not "turn it on"
+    with pytest.raises(BluetoothUnauthorized):
+        await task
 
 
 async def test_power_off_during_discovery_raises_bluetooth_off():

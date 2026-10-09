@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 from toga.style.pack import NONE, PACK
 
 from pyscribble.app import PyScribBLE
@@ -1085,24 +1086,43 @@ def test_the_test_entry_runs_pytest_off_the_main_thread_on_android(monkeypatch):
     assert ran_on == [threading.current_thread()]
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("collection exploded"), SystemExit("pytest bailed out")],
+    ids=["exception", "system-exit"],
+)
 def test_the_test_entry_prints_a_failure_marker_when_pytest_itself_raises(
-    monkeypatch, capsys
+    failure, monkeypatch, capsys
 ):
     # Briefcase reads the phone's log until the exit marker: an exception before
     # it would leave the run waiting forever, so the entry reports it as a failure.
+    # SystemExit matters most: a thread drops it silently.
     import sys
 
     from tests import pyscribble as entry
 
     def broken_main(args):
-        raise RuntimeError("collection exploded")
+        raise failure
 
     monkeypatch.setattr(entry.pytest, "main", broken_main)
     monkeypatch.setattr(sys, "argv", ["pyscribble"])
     entry.run_tests()
     captured = capsys.readouterr()
     assert ">>>>>>>>>> EXIT 1 <<<<<<<<<<" in captured.out
-    assert "collection exploded" in captured.err
+    assert str(failure) in captured.err
+
+
+def test_the_test_entry_prints_a_failure_marker_when_its_own_set_up_raises(
+    monkeypatch, capsys
+):
+    from tests import pyscribble as entry
+
+    def no_chdir(path):
+        raise OSError("the project directory is gone")
+
+    monkeypatch.setattr(entry.os, "chdir", no_chdir)
+    entry.run_tests()
+    assert ">>>>>>>>>> EXIT 1 <<<<<<<<<<" in capsys.readouterr().out
 
 
 def test_the_test_entry_forces_auto_asyncio_mode(monkeypatch, capsys):

@@ -72,6 +72,12 @@ def _fail(future: asyncio.Future | None, error: Exception) -> None:
         future.set_exception(error)
 
 
+def _consume(future: asyncio.Future) -> None:
+    """Retrieve a future's exception so asyncio never reports it as unretrieved."""
+    if not future.cancelled():
+        future.exception()
+
+
 def _to_bytes(value) -> bytes:
     # A Java byte[] arrives as a Chaquopy array of signed bytes; a failed read on
     # Android 12 and 12L carries none at all.
@@ -284,9 +290,12 @@ class AndroidTransport:
         # Unfiltered on purpose: a bonded CircuitPython board advertises its name
         # only, with no service UUIDs, so a service filter would never see it.
         if not self._bridge.startScan():
-            # Bluetooth went off since wait_ready: Android has no scanner to offer.
-            # The scan starts when the adapter comes back (_adapter_state_changed).
-            log.warning("scan not started: Bluetooth is off")
+            # Android has no scanner to offer while Bluetooth is off (it went off
+            # since wait_ready, or has not come back yet); the scan starts when the
+            # adapter is back (_adapter_state_changed). A closed bridge refuses too.
+            log.warning(
+                "scan not started: Bluetooth is off, or the transport is closed"
+            )
 
     def stop_scan(self) -> None:
         self._on_found = None
@@ -304,8 +313,8 @@ class AndroidTransport:
 
     async def _connect(self, address: str, timeout: float) -> AndroidConnection:
         if not _ADDRESS.match(address):
-            # Only a hand-edited preferences file gets here. Android's
-            # getRemoteDevice would throw, and that is no BluetoothError.
+            # Only a hand-edited preferences file gets here. The bridge would
+            # refuse it too; checking here names the cause and makes no Java call.
             raise ConnectTimeout(f"{address!r} is not a Bluetooth address")
         if not self._bridge.isEnabled():
             raise BluetoothOff()  # the sibling checks readiness first too
@@ -317,8 +326,8 @@ class AndroidTransport:
         self._connection = connection
         attempt = int(self._bridge.connect(address))
         if not attempt:
-            # Android refused outright (the adapter is off or going off): no
-            # callback will follow, so do not wait for one.
+            # Nothing was started (the adapter is off or going off, or the bridge
+            # is closed): no callback will follow, so do not wait for one.
             connection._closed = True
             self._connection = None
             if not self._bridge.isEnabled():
@@ -371,13 +380,15 @@ class AndroidTransport:
         log.warning("scan failed: Android error %d", code)
 
     def close(self) -> None:
-        """Release everything: the scan, an open link and the work pending on it
-        (reported as Disconnected), and the bridge with its broadcast receiver.
-        The transport is dead afterwards."""
+        """Release everything: the scan, an open link (a requested close, so its
+        listener hears ``None`` and its pending work fails as Disconnected), and
+        the bridge with its broadcast receiver. The transport is dead afterwards."""
         self._on_found = None
         connection, self._connection = self._connection, None
-        if connection is not None:
-            connection._handle_disconnect(Disconnected("the transport was closed"))
+        if connection is not None and not connection._closed:
+            if connection._close_future is None:
+                connection._close_future = self._loop.create_future()
+            connection._handle_disconnect(None)
         self._bridge.close()
 
     def _connection_event(self, attempt: int, name: str, *args) -> None:
@@ -440,7 +451,8 @@ class AndroidConnection:
         self._closed = False
         # Android allows one outstanding GATT operation per connection, across
         # characteristics: every read, write chunk, and subscribe holds this
-        # from its request until its callback arrives.
+        # while it waits out the previous operation's debt, then from its own
+        # request until its callback arrives.
         self._gatt_lock = asyncio.Lock()
         # The callback of a cancelled operation, which Android still owes and
         # which the next operation waits for before issuing its own.
@@ -474,7 +486,10 @@ class AndroidConnection:
         whatever it has. Any report that still arrives (none for a link that never
         came up; a disconnect for one that did) stops at the closed guard."""
         self._closed = True
-        self._bridge.disconnect()
+        if self._transport._connection is self:
+            # A newer attempt owns the bridge's GATT once it has replaced this one;
+            # that attempt's own clean-up, not this one's, may let it go.
+            self._bridge.disconnect()
 
     # --- the Connection interface ---
 
@@ -508,14 +523,19 @@ class AndroidConnection:
         # connection this call is where Android shows its pairing dialog. A
         # pairing that fails arrives as the descriptor write's GATT status, which
         # _error turns into PairingFailed; a request Android declines to send at
-        # all is refused here like any other operation.
-        self._subscribers[characteristic] = on_notify
+        # all is refused like any other operation.
+        def issue() -> bool:
+            # Registered only now, under the lock and after the previous request's
+            # late answer has landed, so a failure of that one cannot remove this.
+            self._subscribers[characteristic] = on_notify
+            return self._bridge.setNotify(str(characteristic), True)
+
         try:
             await self._operation(
                 self._notify_requests,
                 characteristic,
-                partial(self._bridge.setNotify, str(characteristic), True),
-                f"notifications on {characteristic}",
+                issue,
+                f"the subscription to {characteristic}",
             )
         except BaseException:
             self._subscribers.pop(characteristic, None)
@@ -546,25 +566,24 @@ class AndroidConnection:
                 # the answer, and make the next operation wait for it first.
                 if table.get(key) is future:
                     owed = self._loop.create_future()
+                    # Nobody awaits the answer itself (a failure there belongs to
+                    # the cancelled caller), so retrieve it as it lands.
+                    owed.add_done_callback(_consume)
                     table[key] = owed
                     self._owed = owed
                 raise
 
     async def _settle_owed(self) -> None:
-        owed, self._owed = self._owed, None
-        if owed is None or owed.done():
+        owed = self._owed
+        if owed is None:
             return
-        try:
-            await asyncio.wait_for(asyncio.shield(owed), CONNECT_TIMEOUT)
-        except TimeoutError:
-            # Only a dead link stays silent this long; the drop will follow.
-            log.warning("no answer from Android for a cancelled operation; carrying on")
-        except BluetoothError:
-            pass  # the link closed meanwhile; _check_open reports it
-        except asyncio.CancelledError:
-            if not owed.done():
-                self._owed = owed  # still owed: the next operation waits for it
-            raise
+        if not owed.done():
+            # Android answers every request it accepted, or the link ends and the
+            # answer fails with it (a pairing dialog can hold it for a while), so
+            # the wait is bounded by the link's own life. asyncio.wait leaves the
+            # future alone if this waiter is cancelled: the debt stays.
+            await asyncio.wait({owed})
+        self._owed = None
 
     async def disconnect(self) -> None:
         if self._closed:

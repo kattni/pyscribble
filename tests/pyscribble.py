@@ -9,14 +9,14 @@ import pytest
 
 
 def run_tests():
-    project_path = Path(__file__).parent.parent
-    os.chdir(project_path)
-
-    args = sys.argv[1:]
-    if len(args) == 0:
-        args = ["tests"]
-
     try:
+        project_path = Path(__file__).parent.parent
+        os.chdir(project_path)
+
+        args = sys.argv[1:]
+        if len(args) == 0:
+            args = ["tests"]
+
         returncode = pytest.main(
             [
                 "-vv",
