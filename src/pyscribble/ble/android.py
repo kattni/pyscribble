@@ -1,0 +1,486 @@
+"""The Android transport: Bluetooth Low Energy through a small Java bridge.
+
+``BleBridge`` (Java, in the vendored Briefcase template under ``android/template``)
+subclasses Android's abstract scan and GATT callbacks and forwards every event to
+``IBleListener``, a Java interface this module implements with a Chaquopy dynamic
+proxy. Every event hops onto the Toga event loop before any state is touched, so
+the transport runs single-threaded like the CoreBluetooth one. The bridge and the
+permission plumbing are injected, so the desktop suite tests this module against
+fakes without Java.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable, Iterable
+from uuid import UUID
+
+from pyscribble.ble.transport import (
+    BluetoothError,
+    BluetoothOff,
+    BluetoothUnauthorized,
+    ConnectTimeout,
+    Device,
+    Disconnected,
+    PairingFailed,
+    ServiceNotFound,
+)
+from pyscribble.constants import CONNECT_TIMEOUT
+from pyscribble.protocol.filetransfer import (
+    TRANSFER_CHARACTERISTIC,
+    VERSION_CHARACTERISTIC,
+)
+
+log = logging.getLogger(__name__)
+
+PERMISSIONS = (
+    "android.permission.BLUETOOTH_SCAN",
+    "android.permission.BLUETOOTH_CONNECT",
+)
+"""Asked for at runtime as "Nearby devices"; the manifest entries come from Briefcase."""
+
+MTU_REQUEST = 517
+"""Asked for at connect so the board's 512-byte notifications arrive whole."""
+
+# The smallest write-without-response payload BLE guarantees, and the largest
+# attribute value ATT allows.
+_MIN_WRITE_LENGTH = 20
+_MAX_WRITE_LENGTH = 512
+_PERMISSION_GRANTED = 0  # PackageManager.PERMISSION_GRANTED
+_STATE_ON = 12  # BluetoothAdapter.STATE_ON
+_GATT_SUCCESS = 0
+# GATT_INSUFFICIENT_AUTHENTICATION, GATT_INSUFFICIENT_ENCRYPTION, GATT_AUTH_FAIL:
+# the pairing step did not complete, or a bond one side kept is gone.
+_PAIRING_STATUSES = frozenset({5, 15, 137})
+
+
+def _resolve(future: asyncio.Future, value) -> None:
+    if not future.done():
+        future.set_result(value)
+
+
+def _fail(future: asyncio.Future | None, error: Exception) -> None:
+    if future is not None and not future.done():
+        future.set_exception(error)
+
+
+def _to_bytes(value) -> bytes:
+    # A Java byte[] arrives as a Chaquopy array of signed bytes.
+    try:
+        return bytes(value)
+    except (TypeError, ValueError):
+        return bytes(b & 0xFF for b in value)
+
+
+# --- the Java side ----------------------------------------------------------------
+
+
+def _activity():
+    from java import jclass
+
+    return jclass("org.beeware.android.MainActivity").singletonThis
+
+
+class _Permissions:
+    """Android's runtime permissions; a fake replaces this in the desktop suite."""
+
+    def check(self, permission: str) -> bool:
+        from java import jclass
+
+        ContextCompat = jclass("androidx.core.content.ContextCompat")
+        status = ContextCompat.checkSelfPermission(_activity(), permission)
+        return int(status) == _PERMISSION_GRANTED
+
+    def request(self, permissions: Iterable[str], on_complete) -> None:
+        import toga
+
+        app = toga.App.app
+        if app is None:
+            # Briefcase's test mode: no Toga app routes the answer back to us.
+            raise BluetoothUnauthorized(
+                "run the app once and allow Nearby devices before the tests"
+            )
+        app._impl.request_permissions(list(permissions), on_complete)
+
+
+def _default_bridge_factory(events: _Events):
+    """Build the Java bridge around the activity, with ``events`` as its listener."""
+    from java import dynamic_proxy, jclass
+
+    IBleListener = jclass("org.beeware.android.IBleListener")
+
+    class Listener(dynamic_proxy(IBleListener)):
+        def onScanResult(self, address, name, rssi, serviceUuids):
+            events.scan_result(address, name, rssi, serviceUuids)
+
+        def onScanFailed(self, errorCode):
+            events.scan_failed(errorCode)
+
+        def onConnected(self):
+            events.connected()
+
+        def onDisconnected(self, status):
+            events.disconnected(status)
+
+        def onServicesDiscovered(self, status):
+            events.services_discovered(status)
+
+        def onCharacteristicRead(self, uuid, value, status):
+            events.characteristic_read(uuid, value, status)
+
+        def onCharacteristicWrite(self, uuid, status):
+            events.characteristic_written(uuid, status)
+
+        def onCharacteristicChanged(self, uuid, value):
+            events.characteristic_changed(uuid, value)
+
+        def onDescriptorWrite(self, uuid, status):
+            events.descriptor_written(uuid, status)
+
+        def onMtuChanged(self, mtu, status):
+            events.mtu_changed(mtu, status)
+
+        def onAdapterStateChanged(self, state):
+            events.adapter_state_changed(state)
+
+        def onBondStateChanged(self, address, state, previousState):
+            events.bond_state_changed(address, state, previousState)
+
+    BleBridge = jclass("org.beeware.android.BleBridge")
+    return BleBridge(_activity(), Listener())
+
+
+class _Events:
+    """The listener's events in Python terms: convert the arguments, then hop onto
+    the loop. Called on Android's threads; touches no transport state itself."""
+
+    def __init__(self, transport: AndroidTransport):
+        self._transport = transport
+
+    def _post(self, callback, *args) -> None:
+        self._transport._loop.call_soon_threadsafe(callback, *args)
+
+    def scan_result(self, address, name, rssi, service_uuids) -> None:
+        services = frozenset(UUID(str(u)) for u in (service_uuids or []))
+        self._post(
+            self._transport._scan_result,
+            str(address),
+            None if name is None else str(name),
+            int(rssi),
+            services,
+        )
+
+    def scan_failed(self, error_code) -> None:
+        self._post(self._transport._scan_failed, int(error_code))
+
+    def connected(self) -> None:
+        self._post(self._transport._connection_event, "_connected_now")
+
+    def disconnected(self, status) -> None:
+        self._post(self._transport._connection_event, "_disconnected", int(status))
+
+    def services_discovered(self, status) -> None:
+        self._post(
+            self._transport._connection_event, "_services_discovered", int(status)
+        )
+
+    def characteristic_read(self, uuid, value, status) -> None:
+        self._post(
+            self._transport._connection_event,
+            "_characteristic_read",
+            UUID(str(uuid)),
+            _to_bytes(value),
+            int(status),
+        )
+
+    def characteristic_written(self, uuid, status) -> None:
+        self._post(
+            self._transport._connection_event,
+            "_characteristic_written",
+            UUID(str(uuid)),
+            int(status),
+        )
+
+    def characteristic_changed(self, uuid, value) -> None:
+        self._post(
+            self._transport._connection_event,
+            "_characteristic_changed",
+            UUID(str(uuid)),
+            _to_bytes(value),
+        )
+
+    def descriptor_written(self, uuid, status) -> None:
+        self._post(
+            self._transport._connection_event,
+            "_descriptor_written",
+            UUID(str(uuid)),
+            int(status),
+        )
+
+    def mtu_changed(self, mtu, status) -> None:
+        self._post(
+            self._transport._connection_event, "_mtu_changed", int(mtu), int(status)
+        )
+
+    def adapter_state_changed(self, state) -> None:
+        self._post(self._transport._adapter_state_changed, int(state))
+
+    def bond_state_changed(self, address, state, previous) -> None:
+        self._post(
+            self._transport._bond_state_changed, str(address), int(state), int(previous)
+        )
+
+
+# --- the transport ----------------------------------------------------------------
+
+
+class AndroidTransport:
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        *,
+        bridge_factory: Callable[[_Events], object] | None = None,
+        permissions=None,
+    ):
+        self._loop = loop
+        self._events = _Events(self)
+        self._bridge = (bridge_factory or _default_bridge_factory)(self._events)
+        self._permissions = permissions or _Permissions()
+        self._on_found: Callable[[Device], None] | None = None
+        self._names: dict[str, str | None] = {}
+        self._connection: AndroidConnection | None = None
+
+    # --- readiness ---
+
+    async def wait_ready(self) -> None:
+        if any(not self._permissions.check(p) for p in PERMISSIONS):
+            future = self._loop.create_future()
+
+            def complete(permissions, results) -> None:
+                results = list(results)
+                granted = bool(results) and all(
+                    int(result) == _PERMISSION_GRANTED for result in results
+                )
+                self._loop.call_soon_threadsafe(_resolve, future, granted)
+
+            self._permissions.request(PERMISSIONS, complete)
+            if not await future:
+                raise BluetoothUnauthorized()
+        if not self._bridge.isEnabled():
+            raise BluetoothOff()
+
+    # --- scanning ---
+
+    def start_scan(self, on_found: Callable[[Device], None]) -> None:
+        # Unfiltered on purpose: a bonded CircuitPython board advertises its name
+        # only, with no service UUIDs, so a service filter would never see it.
+        self._on_found = on_found
+        self._bridge.startScan()
+
+    def stop_scan(self) -> None:
+        self._on_found = None
+        self._bridge.stopScan()
+
+    # --- connecting ---
+
+    async def connect(self, device: Device, timeout: float) -> AndroidConnection:
+        if device.name is not None:
+            self._names[device.id] = device.name
+        return await self._connect(device.id, timeout)
+
+    async def reconnect(self, device_id: str, timeout: float) -> AndroidConnection:
+        return await self._connect(device_id, timeout)
+
+    async def _connect(self, address: str, timeout: float) -> AndroidConnection:
+        if self._connection is not None and not self._connection._closed:
+            await self._connection.disconnect()
+        connection = AndroidConnection(
+            self, address, Device(id=address, name=self._names.get(address), rssi=0)
+        )
+        self._connection = connection
+        if not self._bridge.connect(address):
+            # Android refused outright (the adapter is off or going off): no
+            # callback will follow, so do not wait for one.
+            connection._closed = True
+            self._connection = None
+            raise ConnectTimeout("Android refused the connection request")
+        try:
+            await asyncio.wait_for(asyncio.shield(connection._connected), timeout)
+        except TimeoutError:
+            connection._abandon()
+            raise ConnectTimeout(
+                f"no answer from {self._names.get(address) or address} in {timeout:.0f} s"
+            ) from None
+        try:
+            await asyncio.wait_for(connection._setup(), timeout)
+        except TimeoutError:
+            await connection.disconnect()
+            raise ConnectTimeout("service discovery timed out") from None
+        except BluetoothError:
+            await connection.disconnect()
+            raise
+        return connection
+
+    # --- events, already on the loop ---
+
+    def _scan_result(
+        self, address: str, name: str | None, rssi: int, services: frozenset[UUID]
+    ) -> None:
+        if name is not None or address not in self._names:
+            self._names[address] = name
+        if self._on_found is not None:
+            self._on_found(Device(id=address, name=name, rssi=rssi, services=services))
+
+    def _scan_failed(self, code: int) -> None:
+        log.warning("scan failed: Android error %d", code)
+
+    def close(self) -> None:
+        """Release the bridge: its scan, its link, and its broadcast receiver."""
+        self._bridge.close()
+
+    def _connection_event(self, name: str, *args) -> None:
+        connection = self._connection
+        if connection is not None:
+            getattr(connection, name)(*args)
+
+    def _adapter_state_changed(self, state: int) -> None:
+        log.info("Bluetooth adapter state is now %d", state)
+        if state == _STATE_ON:
+            if self._on_found is not None:
+                # Android forgets a scan requested while it was off.
+                self._bridge.startScan()
+            return
+        # Below on, the link and anything pending on it are gone.
+        connection = self._connection
+        if connection is not None:
+            connection._handle_disconnect(BluetoothOff("Bluetooth is off"))
+        self._names.clear()
+
+    def _bond_state_changed(self, address: str, state: int, previous: int) -> None:
+        log.info("bond with %s changed from %d to %d", address, previous, state)
+
+
+class AndroidConnection:
+    def __init__(self, transport: AndroidTransport, address: str, device: Device):
+        self._transport = transport
+        self._bridge = transport._bridge
+        self._loop = transport._loop
+        self._address = address
+        self.device = device
+        self.on_disconnect: Callable[[Exception | None], None] = lambda error: None
+        self.max_write_length = _MIN_WRITE_LENGTH
+        self._connected: asyncio.Future = self._loop.create_future()
+        self._discovery: asyncio.Future | None = None
+        self._mtu: asyncio.Future | None = None
+        self._bonded_at_connect = False
+        self._reads: dict[UUID, asyncio.Future] = {}
+        self._writes: dict[UUID, asyncio.Future] = {}
+        self._notify_requests: dict[UUID, asyncio.Future] = {}
+        self._subscribers: dict[UUID, Callable[[bytes], None]] = {}
+        self._close_future: asyncio.Future | None = None
+        self._closed = False
+
+    # --- set-up, awaited by the transport right after the link is up ---
+
+    async def _setup(self) -> None:
+        self._bonded_at_connect = bool(self._bridge.isBonded(self._address))
+        self._discovery = self._loop.create_future()
+        if not self._bridge.discoverServices():
+            raise BluetoothError("service discovery was refused")
+        await self._discovery
+        found = {UUID(str(uuid)) for uuid in self._bridge.characteristicUuids()}
+        if VERSION_CHARACTERISTIC not in found or TRANSFER_CHARACTERISTIC not in found:
+            raise ServiceNotFound("the board does not offer the file transfer service")
+        self._mtu = self._loop.create_future()
+        if self._bridge.requestMtu(MTU_REQUEST):
+            mtu = await self._mtu
+            if mtu is not None:
+                self.max_write_length = min(
+                    max(_MIN_WRITE_LENGTH, mtu - 3), _MAX_WRITE_LENGTH
+                )
+
+    def _abandon(self) -> None:
+        """Give up on a connect that never answered: no callback will be reported."""
+        self._closed = True
+        self._bridge.disconnect()
+
+    async def disconnect(self) -> None:
+        if self._closed:
+            return
+        if self._close_future is None:
+            self._close_future = self._loop.create_future()
+            if not self._bridge.disconnect():
+                # Nothing to close on Android's side: no callback will come.
+                self._handle_disconnect(None)
+                return
+        try:
+            await asyncio.wait_for(asyncio.shield(self._close_future), CONNECT_TIMEOUT)
+        except TimeoutError:
+            log.warning("no disconnect callback from Android; treating the link as closed")
+            self._handle_disconnect(None)
+
+    # --- events, already on the loop ---
+
+    def _connected_now(self) -> None:
+        _resolve(self._connected, None)
+
+    def _services_discovered(self, status: int) -> None:
+        if status == _GATT_SUCCESS:
+            _resolve(self._discovery, None)
+        else:
+            _fail(self._discovery, BluetoothError(f"service discovery failed: GATT status {status}"))
+
+    def _mtu_changed(self, mtu: int, status: int) -> None:
+        if status != _GATT_SUCCESS:
+            log.warning("MTU request failed: GATT status %d", status)
+            mtu = None
+        if self._mtu is not None:
+            _resolve(self._mtu, mtu)
+
+    def _disconnected(self, status: int) -> None:
+        error = (
+            None
+            if status == _GATT_SUCCESS
+            else BluetoothError(f"the link closed: GATT status {status}")
+        )
+        self._handle_disconnect(error)
+
+    def _handle_disconnect(self, error: BluetoothError | None) -> None:
+        if self._closed:
+            return  # already reported: by Android, by the adapter going off, or by a timeout
+        self._closed = True
+        if not self._connected.done():
+            # The link never came up: the connect attempt fails; nobody listens yet.
+            failure = (
+                error
+                if isinstance(error, BluetoothOff)
+                else ConnectTimeout(str(error) if error else "the board closed the link")
+            )
+            self._connected.set_exception(failure)
+            return
+        if self._close_future is not None:
+            failure = None  # the close was requested
+        elif isinstance(error, PairingFailed):
+            failure = error  # the bond is gone; say so rather than "disconnected"
+        else:
+            failure = Disconnected(str(error) if error else "the board disconnected")
+        pending = [
+            *self._reads.values(),
+            *self._writes.values(),
+            *self._notify_requests.values(),
+            self._discovery,
+            self._mtu,
+        ]
+        for future in pending:
+            _fail(future, failure or Disconnected("the connection was closed"))
+        self._reads.clear()
+        self._writes.clear()
+        self._notify_requests.clear()
+        if self._close_future is not None:
+            _resolve(self._close_future, None)
+        self.on_disconnect(failure)
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise Disconnected("the board is not connected")
