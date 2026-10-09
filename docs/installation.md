@@ -1,0 +1,155 @@
+# Installing PyScribBLE on a phone or tablet
+
+PyScribBLE isn't in an app store. To run it on an iPhone, an iPad, or an Android
+phone, you build it from this repository with Briefcase and put it on your own
+device, the same way I do. This page walks through that for both platforms. The
+Mac build in this repository is my test rig for the shared code, and I'm not
+documenting it here.
+
+One honest note before we start. As I write this, the iPad build has been
+through the whole workflow against a real board. The Android build compiles and
+installs, but I haven't run it against a board on a phone yet. If you get there
+before I do, the troubleshooting notes at the end of [usage.md](usage.md) are
+where I'd expect the first surprises to show up.
+
+## What you need
+
+- A Mac, for the iOS build. Xcode only runs on macOS. Briefcase can build the
+  Android app from Linux or Windows too, but I've only done it from a Mac, so
+  that's what I describe.
+- Python 3.14 and [uv](https://docs.astral.sh/uv/), which the checkout uses
+  to make its virtual environment.
+- A CircuitPython board with the Bluetooth workflow. I use a Circuit
+  Playground Bluefruit, and the other nRF52840 boards have it too. The board needs a
+  recent CircuitPython (the app checks the file transfer protocol version and
+  tells you if it's too old).
+- The device itself. An iPhone or iPad, or a phone on Android 12 or later.
+  The iOS Simulator and the Android emulator have no Bluetooth, so they can show
+  you the screens but never a board.
+
+## Setting up the checkout
+
+Clone the repository, then from inside it:
+
+```console
+uv venv --python 3.14
+uv pip install --group dev
+uv pip install -e packages/toga-console   # the console widget, developed in this repo
+```
+
+The first line makes a virtual environment in `.venv`. The second installs
+Briefcase, Toga, and the test tools. The third installs the console widget
+(the pane that shows the board's serial output) as an editable package, so the
+Mac test rig and the suite can see it. Everything below runs Briefcase from
+that environment as `.venv/bin/briefcase`.
+
+## iPhone and iPad
+
+### Xcode and an Apple ID
+
+Install Xcode from the App Store and open it once so it can finish installing
+the iOS platform. Then add your Apple ID under Xcode, Settings, Accounts. A free
+Apple ID is enough to install on your own device. The catch is that a free
+account's signing profile expires after seven days, after which the app won't
+open until you run it from Xcode again. A paid developer account removes that
+limit, and I'd only pay for it if the seven-day cycle becomes annoying.
+
+### The device
+
+The device needs Developer Mode on: Settings, Privacy & Security, Developer
+Mode, then a restart. Connect it to the Mac with a cable and tap Trust when the
+device asks. (After the first time, Xcode can usually reach it over wifi, but
+the cable is the reliable route.)
+
+### Building and installing
+
+From the checkout:
+
+```console
+.venv/bin/briefcase create iOS
+.venv/bin/briefcase build iOS
+.venv/bin/briefcase open iOS
+```
+
+The first command generates an Xcode project under `build/pyscribble/ios/` and
+installs the app's requirements into it. The second compiles it once, which takes
+several minutes the first time. This is normal; Briefcase is compiling Python's
+support package for iOS along with the app. The third opens the project in Xcode.
+
+In Xcode, pick your device as the run destination at the top of the window,
+and press Run. The first time, Xcode asks you to choose your team under
+Signing & Capabilities for the PyScribBLE target. Pick the one your Apple ID
+created. Xcode builds, installs, and launches the app.
+
+With a free account, the device refuses to open the app the first time and
+shows an "Untrusted Developer" alert. Go to Settings, General, VPN & Device
+Management, tap your Apple ID under Developer App, and trust it. Then open
+PyScribBLE again.
+
+On its first launch the app asks for Bluetooth access with the sentence
+"PyScribBLE connects to your CircuitPython board over Bluetooth." Allow it. If
+you decline, the connect screen says so and offers Retry once you've changed
+your mind in Settings.
+
+### Updating
+
+After pulling new code, sync it into the Xcode project and run again from Xcode:
+
+```console
+.venv/bin/briefcase update iOS
+.venv/bin/briefcase open iOS
+```
+
+If the console widget changed, add `-r` to the update so its package is
+reinstalled: `briefcase update iOS -r`.
+
+## Android
+
+### The phone
+
+The app needs Android 12 or later. Turn on USB debugging: Settings, About
+phone, tap Build number seven times, then Settings, Developer options, USB
+debugging. Connect the phone with a cable and accept the "Allow USB debugging"
+prompt on the phone.
+
+### Building and installing
+
+Briefcase downloads its own Android SDK and a Java runtime the first time you
+build for Android. That's a few gigabytes and a long wait, once. After that,
+each build is a Gradle run of a few minutes.
+
+The Android build takes the console widget as a wheel rather than a source
+directory (Gradle refuses the directory), so build the wheel first, then run:
+
+```console
+(cd packages/toga-console && uv build)
+.venv/bin/briefcase run android -d <device serial>
+```
+
+Leave out `-d` and Briefcase lists the connected devices with their serials,
+then asks which one to use. The run creates the project, builds the APK,
+installs it, launches it, and streams the app's log back to your terminal.
+Leave the terminal open, because that log is where tracebacks appear.
+
+On its first launch the app asks to allow Nearby devices. Allow it. If you deny
+it, the connect screen shows "Allow Bluetooth for PyScribBLE in System
+Settings." with a Retry button. (That sentence is the Mac's wording; on the
+phone the permission lives under Settings, Apps, PyScribBLE, Permissions,
+Nearby devices.) Allow it there and tap Retry.
+
+### Updating
+
+Briefcase runs the build it already has unless you ask it to pick up changes.
+After pulling new code:
+
+```console
+.venv/bin/briefcase run android -u -d <device serial>
+```
+
+After rebuilding the console wheel, use `-r` instead so the new wheel is
+installed. `-u` and `-r` can be combined.
+
+## Next
+
+[usage.md](usage.md) covers getting the board into pairing mode, what each
+screen does, and what the app's messages mean when something goes wrong.

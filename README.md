@@ -6,8 +6,16 @@ and save them with syntax highlighting. It is built with BeeWare: Toga for the
 interface, Briefcase for packaging, and
 [toga-code-editor](https://github.com/kattni/toga-code-editor) for the editor.
 
-Version 1 runs on macOS and is headed for iOS and Android. The design is in
-`docs/superpowers/specs/`.
+Version 1 runs on iPhone and iPad, and on macOS as the test rig for the shared
+code; the Android build is in place and waiting for its first run on a phone. The
+design is in `docs/superpowers/specs/`.
+
+## Documentation
+
+- [docs/installation.md](docs/installation.md): building the app and putting it on
+  an iPhone, an iPad, or an Android phone.
+- [docs/usage.md](docs/usage.md): pairing a board, each screen, and what the app's
+  messages mean.
 
 ## Setup
 
@@ -39,8 +47,10 @@ the Java bridge for Bluetooth:
 ```
 
 Leave out `-d` to have Briefcase list the phones connected with USB debugging on.
-After rebuilding the wheel, add `-r` so the new wheel is installed and the app
-rebuilt (Briefcase re-reads the requirements only on create and update):
+Briefcase runs the build it already has: after changing the app's code, add `-u`
+so it is updated first, and after rebuilding the wheel, add `-r` so the new wheel
+is installed and the app rebuilt (Briefcase re-reads the requirements only on
+create and update):
 
 ```console
 .venv/bin/briefcase run android -r -d <device serial>
