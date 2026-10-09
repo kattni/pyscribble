@@ -73,7 +73,7 @@ unsaved changes it asks first: "Discard your changes and reload code.py from
 the board?"
 
 Back returns to the files screen without saving right away. An edited file
-shows "Unsaved changes" under its name there, and the edit is kept; while the
+shows "Unsaved changes" under its name there, and the edit is kept. While the
 board stays connected, the one-minute auto-save still applies to it, and the
 marker clears once it has been written. If you open a different file while one
 is edited, the app asks "Save changes to code.py?" Yes saves first; No drops
@@ -96,7 +96,7 @@ Output that arrives while the pane is hidden puts a dot on the button
 pane cannot be hidden yet.** Toga, the toolkit the app is built with, ignores
 the hide on mobile at the moment. I'm working on that fix in Toga itself. Until
 it lands, the pane stays open once shown, and on the iPad it's visible from the
-start; you may also see "Console •" while the pane is already showing, which is
+start. You may also see "Console •" while the pane is already showing, which is
 the same limitation, not a second one.
 
 ## Reconnecting
