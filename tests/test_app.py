@@ -1084,11 +1084,17 @@ def test_the_test_entry_runs_pytest_off_the_main_thread_on_android(monkeypatch):
 def test_the_test_entry_forces_auto_asyncio_mode(monkeypatch, capsys):
     # The phone bundles no pyproject.toml, so the suite's asyncio_mode must travel
     # with the entry or every async test errors at setup on the device.
+    import sys
+
     from tests import pyscribble as entry
 
     seen = []
     monkeypatch.setattr(entry.pytest, "main", lambda args: seen.append(args) or 0)
+    monkeypatch.setattr(sys, "argv", ["pyscribble"])  # the entry appends argv[1:]
     entry.run_tests()
+    # Consumed before any assert: a failure must not replay the exit marker into
+    # the phone's log, where Briefcase would read it as a pass.
+    out = capsys.readouterr().out
     assert "asyncio_mode=auto" in seen[0]
     assert seen[0][seen[0].index("asyncio_mode=auto") - 1] == "-o"
-    assert ">>>>>>>>>> EXIT 0 <<<<<<<<<<" in capsys.readouterr().out
+    assert ">>>>>>>>>> EXIT 0 <<<<<<<<<<" in out
