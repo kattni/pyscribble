@@ -101,10 +101,12 @@ public class BleBridge {
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                if (g != gatt) {
-                    return;  // a GATT that connect() has already replaced
+                synchronized (lock) {
+                    if (g != gatt) {
+                        return;  // a GATT that connect() replaced, or one not yet published
+                    }
+                    connectedSeen = true;
                 }
-                connectedSeen = true;
                 deliver(listener::onConnected);
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 boolean current;
@@ -130,7 +132,7 @@ public class BleBridge {
             deliver(() -> listener.onServicesDiscovered(status));
         }
 
-        // Android 12 and 13 (API 31 and 32) call the forms without the value;
+        // Android 12 and 12L (API 31 and 32) call the forms without the value;
         // Android 13 and later (API 33+) call only the forms with it. Neither
         // override calls super, so every value arrives exactly once.
         @Override
@@ -241,6 +243,11 @@ public class BleBridge {
     }
 
     public void startScan() {
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+        }
         BluetoothLeScanner scanner = adapter == null ? null : adapter.getBluetoothLeScanner();
         if (scanner == null) {
             return;
@@ -266,6 +273,9 @@ public class BleBridge {
         BluetoothDevice device = adapter.getRemoteDevice(address);
         BluetoothGatt previous;
         synchronized (lock) {
+            if (closed) {
+                return false;
+            }
             previous = gatt;
             gatt = null;
             connectedSeen = false;
@@ -274,15 +284,14 @@ public class BleBridge {
             previous.disconnect();
             previous.close();
         }
-        BluetoothGatt created =
-            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
-        if (created == null) {
-            return false;
-        }
+        // Created and published under the lock, so a callback arriving on a binder
+        // thread before the field is set waits for it instead of being dropped.
+        // Nothing under the lock waits on a callback, so this cannot deadlock.
         synchronized (lock) {
-            gatt = created;
+            gatt = device.connectGatt(
+                context, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            return gatt != null;
         }
-        return true;
     }
 
     /**
@@ -291,16 +300,19 @@ public class BleBridge {
      * sends no callback for a cancelled pending connect, so that GATT is closed here.
      */
     public boolean disconnect() {
-        BluetoothGatt g = gatt;
-        if (g == null) {
-            return false;
-        }
-        if (!connectedSeen) {
-            synchronized (lock) {
-                if (gatt == g) {
-                    gatt = null;
-                }
+        BluetoothGatt g;
+        boolean pending;
+        synchronized (lock) {
+            g = gatt;
+            if (g == null) {
+                return false;
             }
+            pending = !connectedSeen;
+            if (pending) {
+                gatt = null;
+            }
+        }
+        if (pending) {
             g.disconnect();
             g.close();
             return false;
@@ -311,27 +323,33 @@ public class BleBridge {
 
     /** Release everything: the scan, the GATT, and the receiver. The bridge is dead afterwards. */
     public void close() {
+        BluetoothGatt g;
         synchronized (lock) {
             if (closed) {
                 return;
             }
             closed = true;
-        }
-        stopScan();
-        BluetoothGatt g;
-        synchronized (lock) {
             g = gatt;
             gatt = null;
             connectedSeen = false;
         }
-        if (g != null) {
-            g.disconnect();
-            g.close();
-        }
         try {
-            context.unregisterReceiver(receiver);
-        } catch (IllegalArgumentException ignored) {
-            // never registered, or already gone
+            stopScan();  // throws if the adapter left STATE_ON meanwhile
+        } catch (RuntimeException e) {
+            Log.w(TAG, "stopping the scan failed", e);
+        } finally {
+            try {
+                if (g != null) {
+                    g.disconnect();
+                    g.close();
+                }
+            } finally {
+                try {
+                    context.unregisterReceiver(receiver);
+                } catch (IllegalArgumentException ignored) {
+                    // never registered, or already gone
+                }
+            }
         }
     }
 

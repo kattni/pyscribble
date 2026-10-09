@@ -6,7 +6,7 @@ package org.beeware.android;
  * thread Android raises the event on, so the implementation must not touch
  * shared state before hopping onto its own event loop.
  *
- * On Android 12 and 13 a failed read may carry a null or stale value.
+ * On Android 12 and 12L (API 31 and 32) a failed read may carry a null or stale value.
  */
 public interface IBleListener {
     void onScanResult(String address, String name, int rssi, String[] serviceUuids);
