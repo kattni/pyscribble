@@ -25,11 +25,12 @@ phone and a tablet.
 
 Open the app. The connect screen says "Looking for boards…" and shows the
 pairing instructions underneath. Put the board into pairing mode. It shows up in
-the list by name, something like CIRCUITPY5919 (the number is the board's own).
-If nothing appears for about ten seconds, the screen changes to "No boards
-found yet. Put your board into pairing mode:" with the same instructions. That
-usually means the second reset press missed the blue blink, so I try the two
-presses again.
+the list by name, something like CIRCUITPY5919 (the last four characters come
+from the board's own Bluetooth address), and the line above the list changes to
+"Tap your board to connect." If nothing appears for about ten seconds, the
+screen changes to "No boards found yet. Put your board into pairing mode:" with
+the same instructions. That usually means the second reset press missed the blue
+blink, so I try the two presses again.
 
 Tap the board. The screen reads "Connecting…", then "If asked, accept the
 pairing request." The system's pairing dialog appears on top of the app. On an
@@ -38,7 +39,8 @@ The files screen appears, with code.py first.
 
 If you cancel the pairing request, the app says "Pairing didn't finish. Press
 reset on the board, wait for the fast blue blink, press reset again, then
-retry." Do that, tap Retry, and accept the request this time.
+retry." The board list stays on the screen under that sentence. Do the two
+presses, tap the board again, and accept the request this time.
 
 ## The files screen
 
@@ -50,9 +52,9 @@ back to the connect screen, asking about unsaved changes first if there are any.
 ## Editing and saving
 
 The editor shows the file with syntax colouring and line numbers. The top bar
-has Back, the file's name, Reload, and Save. As soon as you change something,
-the name gets a dot after it (code.py •) and the status under the bar reads
-"Unsaved changes".
+has Back, the file's name, Console, Reload, and Save, and a status line sits at
+the bottom of the screen. As soon as you change something, the name gets a dot
+after it (code.py •) and the status line reads "Unsaved changes".
 
 Press Save. The status reads "Saving…", then "Saved", and the board reloads
 and runs the new code right away. That reload is CircuitPython's own auto-reload
@@ -70,17 +72,19 @@ Reload throws away your edits and fetches the file from the board again. With
 unsaved changes it asks first: "Discard your changes and reload code.py from
 the board?"
 
-Back returns to the files screen without saving. An edited file shows "Unsaved
-changes" under its name there, and the edit is kept. If you open a different
-file while one is edited, the app asks "Save changes to code.py?" Yes saves
-first; No drops the edit.
+Back returns to the files screen without saving right away. An edited file
+shows "Unsaved changes" under its name there, and the edit is kept; while the
+board stays connected, the one-minute auto-save still applies to it, and the
+marker clears once it has been written. If you open a different file while one
+is edited, the app asks "Save changes to code.py?" Yes saves first; No drops
+the edit.
 
 ## The console
 
-The Console button under the editor opens a pane with the board's serial
-output: everything your code prints, any traceback, and the "soft reboot"
-banner each time the board reloads. The pane shows "Nothing from the board
-yet." until the first output arrives. Clear empties it.
+The Console button in the top bar opens a pane under the editor with the
+board's serial output: everything your code prints, any traceback, and the
+"soft reboot" banner each time the board reloads. The pane shows "Nothing from
+the board yet." until the first output arrives. Clear empties it.
 
 The scrollback belongs to the board, not the file. It survives switching files
 and a reconnect, and it starts empty when you connect to a different board.
@@ -92,7 +96,8 @@ Output that arrives while the pane is hidden puts a dot on the button
 pane cannot be hidden yet.** Toga, the toolkit the app is built with, ignores
 the hide on mobile at the moment. I'm working on that fix in Toga itself. Until
 it lands, the pane stays open once shown, and on the iPad it's visible from the
-start.
+start; you may also see "Console •" while the pane is already showing, which is
+the same limitation, not a second one.
 
 ## Reconnecting
 
@@ -104,7 +109,7 @@ goes back to looking for boards. The reconnect uses the pairing both sides
 already have, so the board does not need to be in pairing mode for it.
 
 A short drop while you're editing (the board's power dipped, you walked out of
-range for a moment) shows "Reconnecting to CIRCUITPY5919…" under the top bar,
+range for a moment) shows "Reconnecting to CIRCUITPY5919…" on the status line,
 then the status returns to normal and Save works again. Your edits are kept
 throughout.
 
@@ -117,9 +122,9 @@ your board." with Retry. Turn it on and tap Retry.
 
 ## When something goes wrong
 
-Most problems show up as a sentence on the connect screen or under the editor's
-top bar. Anything the app didn't expect shows in a dialog with the error's own
-text. That one I'd like to hear about.
+Most problems show up as a sentence on the connect screen or on the editor's
+status line. Anything the app didn't expect shows in a dialog with the error's
+own text. That one I'd like to hear about.
 
 - "Couldn't connect. Move closer and try again." The board didn't answer in
   time. I move the board and the phone closer together and tap again. If the
@@ -131,7 +136,11 @@ text. That one I'd like to hear about.
   Bluetooth settings, put the board into pairing mode, and tap it again. You'll
   get a new pairing request.
 - "Pairing didn't finish." The pairing request was cancelled or timed out.
-  Pairing mode again, then Retry.
+  Pairing mode again, then tap the board again.
+- "Allow Bluetooth for PyScribBLE in System Settings." Bluetooth permission was
+  declined or revoked. On an iPad or iPhone it's under Settings, Privacy &
+  Security, Bluetooth; on Android it's the Nearby devices permission under
+  Settings, Apps, PyScribBLE, Permissions. Allow it, then tap Retry.
 - "The board is read-only right now. If your code calls storage.remount,
   remove it. Otherwise press reset and try again." The board won't accept
   writes. A `storage.remount` in boot.py or code.py is the usual cause, and a
@@ -143,9 +152,10 @@ text. That one I'd like to hear about.
   and connect again. If it keeps happening with one file, that file is the
   interesting part.
 - "code.py is no longer on the board." The file was deleted on the board
-  side (over USB, usually) while you had it open.
+  side (over USB, usually), either since the list was last read or while you had
+  it open.
 - "code.py isn't a text file." The app only opens text, so it won't show a
   binary file.
 
-The checks I run by hand before a release, on each platform, are in
+The checks I run by hand before a release are in
 [manual-checks.md](manual-checks.md).

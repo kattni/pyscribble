@@ -19,8 +19,8 @@ running from this checkout: `briefcase dev` on the Mac, or
       shows a pairing request from CIRCUITPY. Click Connect. The files screen
       appears with code.py first.
 - [ ] Repeat the first two steps but click Cancel on the pairing request. The
-      connect screen shows the pairing sentence with Retry. Retry, accept, and the
-      files screen appears.
+      connect screen shows the pairing sentence above the board list. Tap the board
+      again, accept, and the files screen appears.
 
 ## Bluetooth state
 

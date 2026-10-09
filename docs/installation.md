@@ -7,10 +7,10 @@ Mac build in this repository is my test rig for the shared code, and I'm not
 documenting it here.
 
 One honest note before we start. As I write this, the iPad build has been
-through the whole workflow against a real board. The Android build compiles and
-installs, but I haven't run it against a board on a phone yet. If you get there
-before I do, the troubleshooting notes at the end of [usage.md](usage.md) are
-where I'd expect the first surprises to show up.
+through the whole workflow against a real board (an iPhone uses the same build,
+which I haven't tried). The Android build compiles, but I haven't run it on a
+phone yet. If you get there before I do, the troubleshooting notes at the end of
+[usage.md](usage.md) are where I'd expect the first surprises to show up.
 
 ## What you need
 
@@ -23,9 +23,10 @@ where I'd expect the first surprises to show up.
   Playground Bluefruit, and the other nRF52840 boards have it too. The board needs a
   recent CircuitPython (the app checks the file transfer protocol version and
   tells you if it's too old).
-- The device itself. An iPhone or iPad, or a phone on Android 12 or later.
-  The iOS Simulator and the Android emulator have no Bluetooth, so they can show
-  you the screens but never a board.
+- The device itself. An iPhone or iPad on iOS 16 or later (Developer Mode, below,
+  arrived with 16), or a phone on Android 12 or later. The iOS Simulator and the
+  Android emulator have no Bluetooth, so the app stops at "Turn on Bluetooth to
+  find your board." there and never shows a board.
 
 ## Setting up the checkout
 
@@ -34,14 +35,14 @@ Clone the repository, then from inside it:
 ```console
 uv venv --python 3.14
 uv pip install --group dev
-uv pip install -e packages/toga-console   # the console widget, developed in this repo
+uv pip install -e packages/toga-console
 ```
 
 The first line makes a virtual environment in `.venv`. The second installs
 Briefcase, Toga, and the test tools. The third installs the console widget
-(the pane that shows the board's serial output) as an editable package, so the
-Mac test rig and the suite can see it. Everything below runs Briefcase from
-that environment as `.venv/bin/briefcase`.
+(the pane that shows the board's serial output, developed in this repository)
+as an editable package, so the Mac test rig and the suite can see it.
+Everything below runs Briefcase from that environment as `.venv/bin/briefcase`.
 
 ## iPhone and iPad
 
@@ -51,15 +52,25 @@ Install Xcode from the App Store and open it once so it can finish installing
 the iOS platform. Then add your Apple ID under Xcode, Settings, Accounts. A free
 Apple ID is enough to install on your own device. The catch is that a free
 account's signing profile expires after seven days, after which the app won't
-open until you run it from Xcode again. A paid developer account removes that
-limit, and I'd only pay for it if the seven-day cycle becomes annoying.
+open until you run it from Xcode again. A paid developer account stretches that
+to a year, and I'd only pay for it if the seven-day cycle becomes annoying.
 
 ### The device
 
-The device needs Developer Mode on: Settings, Privacy & Security, Developer
-Mode, then a restart. Connect it to the Mac with a cable and tap Trust when the
-device asks. (After the first time, Xcode can usually reach it over wifi, but
-the cable is the reliable route.)
+Connect the device to the Mac with a cable and tap Trust when it asks. Then
+turn on Developer Mode: Settings, Privacy & Security, Developer Mode, followed by
+a restart. (The switch appears only after the device has been connected to a Mac
+with Xcode, which is why the cable comes first. After the first time, Xcode can
+usually reach the device over wifi, but the cable is the reliable route.)
+
+### Your own bundle identifier
+
+The project is generated with my bundle identifier, `com.kattni.pyscribble`, and
+Apple lets only one team register an identifier. Before you create the project,
+change the `bundle` line under `[tool.briefcase]` in `pyproject.toml` from
+`com.kattni` to a reverse-domain name of your own, such as `com.example`. (If you
+forget, Xcode says "Failed to register bundle identifier"; changing the Bundle
+Identifier on the PyScribBLE target in Signing & Capabilities fixes it too.)
 
 ### Building and installing
 
@@ -67,19 +78,18 @@ From the checkout:
 
 ```console
 .venv/bin/briefcase create iOS
-.venv/bin/briefcase build iOS
 .venv/bin/briefcase open iOS
 ```
 
-The first command generates an Xcode project under `build/pyscribble/ios/` and
-installs the app's requirements into it. The second compiles it once, which takes
-several minutes the first time. This is normal; Briefcase is compiling Python's
-support package for iOS along with the app. The third opens the project in Xcode.
+The first command generates an Xcode project under `build/pyscribble/ios/xcode/`,
+downloads the Python support package for iOS, and installs the app's requirements
+into the project. That takes a few minutes. The second opens the project in Xcode.
 
 In Xcode, pick your device as the run destination at the top of the window,
 and press Run. The first time, Xcode asks you to choose your team under
 Signing & Capabilities for the PyScribBLE target. Pick the one your Apple ID
-created. Xcode builds, installs, and launches the app.
+created. Xcode builds (several minutes the first time; this is normal),
+installs, and launches the app.
 
 With a free account, the device refuses to open the app the first time and
 shows an "Untrusted Developer" alert. Go to Settings, General, VPN & Device
@@ -101,22 +111,24 @@ After pulling new code, sync it into the Xcode project and run again from Xcode:
 ```
 
 If the console widget changed, add `-r` to the update so its package is
-reinstalled: `briefcase update iOS -r`.
+reinstalled: `.venv/bin/briefcase update iOS -r`.
 
 ## Android
 
 ### The phone
 
 The app needs Android 12 or later. Turn on USB debugging: Settings, About
-phone, tap Build number seven times, then Settings, Developer options, USB
-debugging. Connect the phone with a cable and accept the "Allow USB debugging"
-prompt on the phone.
+phone (Software information on a Samsung), tap Build number seven times, then
+Settings, Developer options, USB debugging. Connect the phone with a cable and
+accept the "Allow USB debugging" prompt on the phone.
 
 ### Building and installing
 
 Briefcase downloads its own Android SDK and a Java runtime the first time you
-build for Android. That's a few gigabytes and a long wait, once. After that,
-each build is a Gradle run of a few minutes.
+build for Android. That's a few gigabytes and a long wait, once, and partway
+through it stops to ask you to accept the Android SDK licences, so stay near the
+terminal rather than walking away. After that, each build is a Gradle run of a
+few minutes.
 
 The Android build takes the console widget as a wheel rather than a source
 directory (Gradle refuses the directory), so build the wheel first, then run:
@@ -126,10 +138,12 @@ directory (Gradle refuses the directory), so build the wheel first, then run:
 .venv/bin/briefcase run android -d <device serial>
 ```
 
-Leave out `-d` and Briefcase lists the connected devices with their serials,
-then asks which one to use. The run creates the project, builds the APK,
-installs it, launches it, and streams the app's log back to your terminal.
-Leave the terminal open, because that log is where tracebacks appear.
+Pass `-d` with no serial and Briefcase lists the connected devices with their
+serials, then asks which one to use. (Leaving `-d` out altogether starts
+Briefcase's Android emulator instead, which has no Bluetooth.) The run creates
+the project, builds the APK, installs it, launches it, and streams the app's log
+back to your terminal. Leave the terminal open, because that log is where an
+uncaught error shows up.
 
 On its first launch the app asks to allow Nearby devices. Allow it. If you deny
 it, the connect screen shows "Allow Bluetooth for PyScribBLE in System
@@ -161,8 +175,9 @@ rm -rf build/pyscribble/android
 ```
 
 I mention it because the failure mode is quiet: an old project runs the old Java
-against the new Python, and every connect ends in "Couldn't connect" with the
-real reason visible only in `adb logcat -s BleBridge`.
+against the new Python, and every connect ends in "Couldn't connect", with the
+real reason showing only as a "the listener failed" line from BleBridge in the
+log Briefcase streams to the terminal.
 
 ## Next
 

@@ -6,9 +6,9 @@ and save them with syntax highlighting. It is built with BeeWare: Toga for the
 interface, Briefcase for packaging, and
 [toga-code-editor](https://github.com/kattni/toga-code-editor) for the editor.
 
-Version 1 runs on iPhone and iPad, and on macOS as the test rig for the shared
-code; the Android build is in place and waiting for its first run on a phone. The
-design is in `docs/superpowers/specs/`.
+Version 1 runs on the iPad (an iPhone uses the same build, untried so far), and on
+macOS as the test rig for the shared code; the Android build is in place and
+waiting for its first run on a phone. The design is in `docs/superpowers/specs/`.
 
 ## Documentation
 
@@ -22,9 +22,12 @@ design is in `docs/superpowers/specs/`.
 ```console
 uv venv --python 3.14
 uv pip install --group dev
-uv pip install -e packages/toga-console   # the console widget, developed in this repo
-uv pip install --group probe   # optional: the bleak-based dev probe
+uv pip install -e packages/toga-console
+uv pip install --group probe
 ```
+
+The third line installs the console widget developed in this repository; the
+fourth is optional and installs the bleak-based dev probe.
 
 ## Run
 
@@ -46,24 +49,25 @@ the Java bridge for Bluetooth:
 .venv/bin/briefcase run android -d <device serial>
 ```
 
-Leave out `-d` to have Briefcase list the phones connected with USB debugging on.
-Briefcase runs the build it already has: after changing the app's code, add `-u`
-so it is updated first, and after rebuilding the wheel, add `-r` so the new wheel
-is installed and the app rebuilt (Briefcase re-reads the requirements only on
-create and update). After a change under `android/template/` (the Java bridge),
-neither flag helps: the template is rendered only when the project is created, so
-remove the project and let the next run create it again; an old project would run
-the old Java against the new Python, and every connect would time out with only
-"the listener failed" in `adb logcat -s BleBridge` to show why:
-
-```console
-rm -rf build/pyscribble/android
-```
-
-The combined form for an updated wheel:
+Pass `-d` with no serial to be shown the connected phones and pick one; leaving
+`-d` out altogether starts Briefcase's emulator, which has no Bluetooth. Briefcase
+runs the build it already has: after changing the app's code, add `-u` so it is
+updated first, and after rebuilding the wheel, add `-r` so the new wheel is
+installed and the app rebuilt (Briefcase re-reads the requirements only on create
+and update):
 
 ```console
 .venv/bin/briefcase run android -r -d <device serial>
+```
+
+After a change under `android/template/` (the Java bridge), neither flag helps:
+the template is rendered only when the project is created, so remove the project
+and let the next run create it again. An old project would run the old Java
+against the new Python, and every connect would time out, with only a "the
+listener failed" line from BleBridge in the log Briefcase streams to show why:
+
+```console
+rm -rf build/pyscribble/android
 ```
 
 The hardware tests run on the phone with the same board the Mac uses, after the app
