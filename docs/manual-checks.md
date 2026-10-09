@@ -1,8 +1,10 @@
 # Manual checks
 
 The automated suites cover everything a fake board can model. These checks need a
-person, a Mac or an Android phone, and a Circuit Playground Bluefruit. Run them
-before a release and after any change to `ble/`, `session.py`, or the screens.
+person, a Circuit Playground Bluefruit, and a Mac or an Android phone: the Pairing,
+Bluetooth state, Dropped connections, and Launch sections are the Mac's, the Android
+section is the phone's, and Editing and Console apply on both. Run them before a
+release and after any change to `ble/`, `session.py`, or the screens.
 
 Setup: latest CircuitPython on the board, the board within a metre, and the app
 running from this checkout: `briefcase dev` on the Mac, or
@@ -77,7 +79,7 @@ running from this checkout: `briefcase dev` on the Mac, or
 - [ ] Make the board forget its bond while the phone keeps it: press reset, then
       reset again during the fast blue blink (entering pairing mode erases the
       board's bonds). Tap the board: "This device remembers an old pairing with the
-      board…" appears. Forget the board in the phone's Bluetooth settings, tap it
+      board." appears. Forget the board in the phone's Bluetooth settings, tap it
       again, Pair: the files screen returns.
 
 ## Dropped connections
@@ -96,7 +98,7 @@ running from this checkout: `briefcase dev` on the Mac, or
 - [ ] Make the board forget its bond while this Mac keeps it: press reset, then reset
       again during the fast blue blink (entering pairing mode erases the board's
       bonds). Tap the board. The screen shows "This device remembers an old pairing
-      with the board…" rather than "Disconnected, changes kept". Forget the board
+      with the board." rather than "Disconnected, changes kept". Forget the board
       in System Settings, Bluetooth, and pair again.
 
 ## Launch

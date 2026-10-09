@@ -13,14 +13,15 @@ Briefcase checks a template's hash only for templates it fetches itself, never f
 local path like this one, so the commit above is the only record of what this copy is.
 
 To refresh after a Briefcase upgrade, find the commit the new Briefcase pins
-(`app_template_hash` in `briefcase/platforms/android/gradle.py`), extract it into a
-scratch directory, and diff before replacing anything:
+(`app_template_hash` in `briefcase/platforms/android/gradle.py`; `<sha>` below is its
+bare hex, without the `sha1:` prefix), extract it into a scratch directory, and diff
+before replacing anything:
 
 ```console
 git clone https://github.com/beeware/briefcase-android-gradle-template /tmp/android-template
 mkdir /tmp/android-template-new
 git -C /tmp/android-template archive <sha> | tar -x -C /tmp/android-template-new
-diff -r /tmp/android-template-new android/template   # expect only the two Java files and this note
+diff -r /tmp/android-template-new android/template   # the two Java files and this note as "Only in"; the rest is what upstream changed
 ```
 
 Then delete everything here except this note and the two Java files, copy the
