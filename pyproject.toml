@@ -55,12 +55,7 @@ sources = [
 test_sources = [
     "tests",
 ]
-requires = [
-    # The console widget is developed in this repository; Briefcase makes the path
-    # absolute at build time. The Android build must use a wheel instead (see
-    # packages/toga-console/examples/console_demo/pyproject.toml for why).
-    "./packages/toga-console",
-]
+requires = []
 test_requires = [
     "pytest",
     "pytest-asyncio",
@@ -71,6 +66,7 @@ permission.bluetooth = "PyScribBLE connects to your CircuitPython board over Blu
 [tool.briefcase.app.pyscribble.macOS]
 universal_build = true
 requires = [
+    "./packages/toga-console",  # the console widget, developed in this repo
     "toga-cocoa ~= 0.5.7",
     "std-nslog ~= 2.0.0",
     "rubicon-objc >= 0.5.7",
@@ -78,9 +74,22 @@ requires = [
 
 [tool.briefcase.app.pyscribble.iOS]
 requires = [
+    "./packages/toga-console",  # the console widget, developed in this repo
     "toga-iOS ~= 0.5.7",
     "std-nslog >= 1.0.0",  # 2.x has no iOS wheels yet
     "rubicon-objc >= 0.5.7",
+]
+
+[tool.briefcase.app.pyscribble.android]
+template = "android/template"
+min_os_version = "31"
+requires = [
+    "./packages/toga-console/dist/toga_console-0.1.0.dev0-py3-none-any.whl",
+    "toga-android ~= 0.5.7",
+]
+base_theme = "Theme.MaterialComponents.Light.DarkActionBar"
+build_gradle_dependencies = [
+    "com.google.android.material:material:1.12.0",
 ]
 
 [tool.pytest.ini_options]
