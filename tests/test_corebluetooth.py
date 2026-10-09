@@ -62,8 +62,14 @@ class StubPeripheral:
         self.state = (
             state  # CBPeripheralState: 0 disconnected, 1 connecting, 2 connected
         )
+        self.identifier = SimpleNamespace(UUIDString="x")
+        self.name = "CIRCUITPY"
         self.delegate = None
         self.cancelled = 0
+        self.discoveries = 0
+
+    def discoverServices(self, services):
+        self.discoveries += 1
 
     def maximumWriteValueLengthForType(self, kind):
         return self.write_length
@@ -136,16 +142,24 @@ async def test_a_second_disconnect_report_is_ignored():
 
 
 class StubManager:
-    """Just enough of CBCentralManager to count scan requests."""
+    """Just enough of CBCentralManager to count scan and connection requests."""
 
     def __init__(self):
         self.scans = 0
+        self.connects = 0
+        self.cancelled = 0
 
     def scanForPeripheralsWithServices(self, services, options=None):
         self.scans += 1
 
     def stopScan(self):
         pass
+
+    def connectPeripheral(self, peripheral, options=None):
+        self.connects += 1
+
+    def cancelPeripheralConnection(self, peripheral):
+        self.cancelled += 1
 
 
 def make_transport():
@@ -200,3 +214,56 @@ def test_a_removed_bond_is_reported_as_bond_lost():
         localizedDescription="Peer removed pairing information.",
     )
     assert isinstance(_translate(error), BondLost)
+
+
+# --- the connect path against the stub manager: cancellation and power-off -------
+
+
+async def settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_cancelling_a_connect_before_the_link_is_up_cancels_it_with_corebluetooth():
+    transport = make_transport()
+    transport._state_changed(5)
+    peripheral = StubPeripheral(state=1)
+    task = asyncio.ensure_future(transport._connect_peripheral(peripheral, 5))
+    await settle()
+    assert transport._manager.connects == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # CoreBluetooth keeps a connect request alive until it is cancelled: without
+    # this, the board links up later with nobody to own the link.
+    assert transport._manager.cancelled == 1
+    assert transport._connect_futures == {}
+
+
+async def test_cancelling_a_connect_during_discovery_closes_the_link():
+    transport = make_transport()
+    transport._state_changed(5)
+    peripheral = StubPeripheral(state=2)
+    task = asyncio.ensure_future(transport._connect_peripheral(peripheral, 5))
+    await settle()
+    transport._connected(peripheral)
+    await settle()
+    assert peripheral.discoveries == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert transport._manager.cancelled == 1
+    assert transport._connections == {}  # the link is not left up with no owner
+
+
+async def test_power_off_during_discovery_raises_bluetooth_off():
+    transport = make_transport()
+    transport._state_changed(5)
+    peripheral = StubPeripheral(state=2)
+    task = asyncio.ensure_future(transport._connect_peripheral(peripheral, 5))
+    await settle()
+    transport._connected(peripheral)
+    await settle()
+    transport._state_changed(4)  # powered off while services are being discovered
+    with pytest.raises(BluetoothOff):  # "turn on Bluetooth", not "couldn't connect"
+        await task

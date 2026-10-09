@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import threading
+import traceback
 from pathlib import Path
 
 import pytest
@@ -15,18 +16,25 @@ def run_tests():
     if len(args) == 0:
         args = ["tests"]
 
-    returncode = pytest.main(
-        [
-            "-vv",
-            "--color=no",
-            "-o",
-            f"cache_dir={tempfile.gettempdir()}/.pytest_cache",
-            # The phone bundles no pyproject.toml, so the suite's mode travels here.
-            "-o",
-            "asyncio_mode=auto",
-            *args,
-        ]
-    )
+    try:
+        returncode = pytest.main(
+            [
+                "-vv",
+                "--color=no",
+                "-o",
+                f"cache_dir={tempfile.gettempdir()}/.pytest_cache",
+                # The phone bundles no pyproject.toml, so the suite's mode travels here.
+                "-o",
+                "asyncio_mode=auto",
+                *args,
+            ]
+        )
+    except BaseException:
+        # Briefcase reads the phone's log until the marker below: a run that died
+        # before printing it would be waited on forever. Say what happened, then
+        # report a failure.
+        traceback.print_exc()
+        returncode = 1
 
     print(f">>>>>>>>>> EXIT {returncode} <<<<<<<<<<")
 

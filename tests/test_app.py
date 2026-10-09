@@ -1064,21 +1064,45 @@ def test_the_test_entry_runs_pytest_off_the_main_thread_on_android(monkeypatch):
     from tests import pyscribble as entry
 
     ran_on = []
+    released = threading.Event()  # set by the test once main() has returned
     finished = threading.Event()
 
     def fake_run_tests():
         ran_on.append(threading.current_thread())
+        released.wait(2)  # a main() that joined its thread would sit here
         finished.set()
 
     monkeypatch.setattr(entry, "run_tests", fake_run_tests)
     monkeypatch.setattr(sys, "getandroidapilevel", lambda: 35, raising=False)
     entry.main()  # on Android the activity's onCreate is waiting for this to return
+    assert not finished.is_set()  # main() came back while the suite still runs
+    released.set()
     assert finished.wait(5)
     assert ran_on[0] is not threading.main_thread()
     monkeypatch.delattr(sys, "getandroidapilevel")
     ran_on.clear()
     entry.main()  # elsewhere pytest runs in place, on whatever thread called it
     assert ran_on == [threading.current_thread()]
+
+
+def test_the_test_entry_prints_a_failure_marker_when_pytest_itself_raises(
+    monkeypatch, capsys
+):
+    # Briefcase reads the phone's log until the exit marker: an exception before
+    # it would leave the run waiting forever, so the entry reports it as a failure.
+    import sys
+
+    from tests import pyscribble as entry
+
+    def broken_main(args):
+        raise RuntimeError("collection exploded")
+
+    monkeypatch.setattr(entry.pytest, "main", broken_main)
+    monkeypatch.setattr(sys, "argv", ["pyscribble"])
+    entry.run_tests()
+    captured = capsys.readouterr()
+    assert ">>>>>>>>>> EXIT 1 <<<<<<<<<<" in captured.out
+    assert "collection exploded" in captured.err
 
 
 def test_the_test_entry_forces_auto_asyncio_mode(monkeypatch, capsys):

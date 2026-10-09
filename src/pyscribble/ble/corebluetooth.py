@@ -250,7 +250,7 @@ class CoreBluetoothTransport:
         # Below powered on, every peripheral this manager handed out is invalid.
         connections, self._connections = self._connections, {}
         for connection in connections.values():
-            connection._handle_disconnect(BluetoothError("Bluetooth is off"))
+            connection._handle_disconnect(BluetoothOff("Bluetooth is off"))
         futures, self._connect_futures = self._connect_futures, {}
         for future in futures.values():
             if not future.done():
@@ -330,6 +330,12 @@ class CoreBluetoothTransport:
             raise ConnectTimeout(
                 f"no answer from {self._names.get(identifier) or identifier} in {timeout:.0f} s"
             ) from None
+        except asyncio.CancelledError:
+            # The session cancels a connect when the user chooses another board.
+            # CoreBluetooth keeps the request alive until it is cancelled, and a
+            # board that answered later would have a link with no owner.
+            self._manager.cancelPeripheralConnection(peripheral)
+            raise
         finally:
             self._connect_futures.pop(identifier, None)
         connection = CoreBluetoothConnection(
@@ -345,6 +351,10 @@ class CoreBluetoothTransport:
             raise ConnectTimeout("service discovery timed out") from None
         except BluetoothError:
             await connection.disconnect()
+            raise
+        except asyncio.CancelledError:
+            self._connections.pop(identifier, None)
+            connection._abandon()
             raise
         return connection
 
@@ -437,6 +447,12 @@ class CoreBluetoothConnection:
     def _fail_discovery(self, error: Exception) -> None:
         if self._discovery is not None and not self._discovery.done():
             self._discovery.set_exception(error)
+
+    def _abandon(self) -> None:
+        """Give up on a connect cancelled during discovery: the link is up, so ask
+        CoreBluetooth to drop it; its report then stops at the closed guard."""
+        self._closed = True
+        self._transport._manager.cancelPeripheralConnection(self._peripheral)
 
     def _characteristic(self, uuid: UUID):
         try:
@@ -555,13 +571,15 @@ class CoreBluetoothConnection:
         pending = [*self._reads.values(), *self._notify_requests.values()]
         if self._write_ready is not None:
             pending.append(self._write_ready)
-        if self._discovery is not None:
-            pending.append(self._discovery)
         for future in pending:
             if not future.done():
                 future.set_exception(
                     failure or Disconnected("the connection was closed")
                 )
+        # Discovery still running: the connect itself fails, with the adapter's
+        # own error when that is the cause, so the app says "turn on Bluetooth".
+        setup_failure = error if isinstance(error, BluetoothOff) else failure
+        self._fail_discovery(setup_failure or Disconnected("the connection was closed"))
         self._reads.clear()
         self._notify_requests.clear()
         self._write_ready = None
