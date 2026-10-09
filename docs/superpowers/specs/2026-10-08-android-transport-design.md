@@ -26,7 +26,7 @@ Run PyScribBLE on Android, the app's real target, with the same behaviour as on 
 
 ## 4. Architecture
 
-`src/pyscribble/ble/android.py` holds `AndroidTransport` and `AndroidConnection`, implementing the contract in `src/pyscribble/ble/transport.py` exactly as `CoreBluetoothTransport` does: `wait_ready`, `start_scan`, `stop_scan`, `connect`, `reconnect`; and on a connection `read`, `write`, `subscribe`, `disconnect`, `max_write_length`, `on_disconnect`, and `device`. `pyscribble.app.default_transport` returns it when `toga.platform.current_platform == "android"`. Nothing above the transport changes.
+The activity comes from the template's `MainActivity.singletonThis`, which exists both in the app and in Briefcase's test mode, where no Toga app is constructed. `src/pyscribble/ble/android.py` holds `AndroidTransport` and `AndroidConnection`, implementing the contract in `src/pyscribble/ble/transport.py` exactly as `CoreBluetoothTransport` does: `wait_ready`, `start_scan`, `stop_scan`, `connect`, `reconnect`; and on a connection `read`, `write`, `subscribe`, `disconnect`, `max_write_length`, `on_disconnect`, and `device`. `pyscribble.app.default_transport` returns it when `toga.platform.current_platform == "android"`. Nothing above the transport changes.
 
 The transport owns one `BleBridge` Java object and one listener: a Python class implementing the Java interface `IBleListener` through `java.dynamic_proxy`. Every listener method converts its arguments to Python values (`bytes(value)` for byte arrays, `str` for UUIDs and addresses) and posts a bound method onto the Toga event loop with `loop.call_soon_threadsafe`; no transport state is touched on a Java thread. This is the same pattern as the macOS transport's `_post` from its dispatch queue.
 
@@ -52,26 +52,29 @@ Two files under `android/template/{{ cookiecutter.format }}/app/src/main/java/or
 | `onAdapterStateChanged` | `int state` |
 | `onBondStateChanged` | `String address, int state, int previousState` |
 
-`BleBridge`, constructed with the activity and the listener, with these public methods:
+`BleBridge`, constructed with a context and the listener, with these public methods:
 
 | Method | Effect |
 |---|---|
 | `isEnabled()` | the adapter's enabled state |
 | `startScan()` / `stopScan()` | an unfiltered low-energy scan reporting every result |
-| `connect(String address)` | `getRemoteDevice(address).connectGatt(context, false, callback, TRANSPORT_LE)` |
-| `disconnect()` | `gatt.disconnect()` then `gatt.close()` after the disconnected callback |
-| `discoverServices()` | `gatt.discoverServices()` |
-| `requestMtu(int mtu)` | `gatt.requestMtu(mtu)` |
-| `read(String serviceUuid, String uuid)` | `gatt.readCharacteristic(...)` |
-| `writeNoResponse(String serviceUuid, String uuid, byte[] value)` | a write with `WRITE_TYPE_NO_RESPONSE` |
-| `setNotify(String serviceUuid, String uuid, boolean enabled)` | `setCharacteristicNotification` followed by writing the client characteristic configuration descriptor (`00002902-…`) to enable or disable notifications |
+| `connect(String address)` | `getRemoteDevice(address).connectGatt(context, false, callback, TRANSPORT_LE)`; a GATT already open is disconnected and closed first |
+| `disconnect()` | `gatt.disconnect()`; the GATT is closed in the disconnected callback; returns false when nothing is connected, so the caller does not wait |
+| `discoverServices()` | `gatt.discoverServices()`, returning its boolean |
+| `characteristicUuids()` | every discovered characteristic UUID as strings, so Python can check for the file-transfer service |
+| `requestMtu(int mtu)` | `gatt.requestMtu(mtu)`, returning its boolean |
+| `read(String uuid)` | finds the characteristic by UUID across all services and calls `readCharacteristic`; false when absent or refused |
+| `writeNoResponse(String uuid, byte[] value)` | a write with `WRITE_TYPE_NO_RESPONSE`; false when absent or refused |
+| `setNotify(String uuid, boolean enabled)` | `setCharacteristicNotification` followed by writing the client characteristic configuration descriptor (`00002902-…`); false when absent or refused |
 | `isBonded(String address)` | whether the device's bond state is `BOND_BONDED` |
+
+Every operation that returns false makes the transport raise `BluetoothError` at once instead of waiting for a callback that will never come. `onDescriptorWrite` carries the UUID of the descriptor's characteristic.
 
 Inside, a private `ScanCallback` subclass forwards results; a private `BluetoothGattCallback` subclass forwards connection state, discovery, reads, writes, descriptor writes, MTU, and changed values, overriding both the pre-33 and the API 33 `onCharacteristicChanged` signatures so values arrive on every supported version; and a `BroadcastReceiver` registered for `BluetoothAdapter.ACTION_STATE_CHANGED` and `BluetoothDevice.ACTION_BOND_STATE_CHANGED` forwards those two. The bridge holds at most one GATT connection; a second `connect` while one is open disconnects the first. No UUID or protocol knowledge lives in Java.
 
 ## 6. Transport behaviour
 
-**Readiness.** `wait_ready` checks `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` with `checkSelfPermission`; if either is missing it requests both through Toga's `request_permissions` and awaits the result on a future. Any refusal raises `BluetoothUnauthorized`. Then `isEnabled()` false raises `BluetoothOff`. The connect screen already turns these into its "allow Bluetooth in Settings" and "turn on Bluetooth" sentences with Retry.
+**Readiness.** `wait_ready` checks `BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT` with `ContextCompat.checkSelfPermission`; if either is missing it requests both through Toga's `request_permissions` and awaits the result on a future. Any refusal raises `BluetoothUnauthorized`. In Briefcase's test mode there is no Toga app to route the request's result, so a missing permission raises `BluetoothUnauthorized` with the advice to run the app once and allow Nearby devices. Then `isEnabled()` false raises `BluetoothOff`. The connect screen already turns these into its "allow Bluetooth in Settings" and "turn on Bluetooth" sentences with Retry.
 
 **Scanning.** Unfiltered, as on the Mac, because a bonded board advertises its name and no services. Each result becomes `Device(id=address, name=name or None, rssi=rssi)`; the session's `_is_board` does the filtering, as today.
 
