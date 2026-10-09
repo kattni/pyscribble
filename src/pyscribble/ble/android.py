@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Iterable
+from functools import partial
 from uuid import UUID
 
 from pyscribble.ble.transport import (
@@ -56,10 +58,12 @@ _GATT_SUCCESS = 0
 # GATT_INSUFFICIENT_AUTHENTICATION, GATT_INSUFFICIENT_ENCRYPTION, GATT_AUTH_FAIL:
 # the pairing step did not complete, or a bond one side kept is gone.
 _PAIRING_STATUSES = frozenset({5, 15, 137})
+# What BluetoothAdapter.checkBluetoothAddress accepts: upper-case hex pairs.
+_ADDRESS = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}\Z")
 
 
-def _resolve(future: asyncio.Future, value) -> None:
-    if not future.done():
+def _resolve(future: asyncio.Future | None, value) -> None:
+    if future is not None and not future.done():
         future.set_result(value)
 
 
@@ -299,6 +303,10 @@ class AndroidTransport:
         return await self._connect(device_id, timeout)
 
     async def _connect(self, address: str, timeout: float) -> AndroidConnection:
+        if not _ADDRESS.match(address):
+            # Only a hand-edited preferences file gets here. Android's
+            # getRemoteDevice would throw, and that is no BluetoothError.
+            raise ConnectTimeout(f"{address!r} is not a Bluetooth address")
         if not self._bridge.isEnabled():
             raise BluetoothOff()  # the sibling checks readiness first too
         if self._connection is not None and not self._connection._closed:
@@ -363,7 +371,13 @@ class AndroidTransport:
         log.warning("scan failed: Android error %d", code)
 
     def close(self) -> None:
-        """Release the bridge: its scan, its link, and its broadcast receiver."""
+        """Release everything: the scan, an open link and the work pending on it
+        (reported as Disconnected), and the bridge with its broadcast receiver.
+        The transport is dead afterwards."""
+        self._on_found = None
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            connection._handle_disconnect(Disconnected("the transport was closed"))
         self._bridge.close()
 
     def _connection_event(self, attempt: int, name: str, *args) -> None:
@@ -425,9 +439,12 @@ class AndroidConnection:
         self._close_future: asyncio.Future | None = None
         self._closed = False
         # Android allows one outstanding GATT operation per connection, across
-        # characteristics: every read, write, and subscribe holds this until
-        # its callback arrives.
+        # characteristics: every read, write chunk, and subscribe holds this
+        # from its request until its callback arrives.
         self._gatt_lock = asyncio.Lock()
+        # The callback of a cancelled operation, which Android still owes and
+        # which the next operation waits for before issuing its own.
+        self._owed: asyncio.Future | None = None
 
     # --- set-up, awaited by the transport right after the link is up ---
 
@@ -449,53 +466,101 @@ class AndroidConnection:
                 )
 
     def _abandon(self) -> None:
-        """Give up on a connect that never answered: no callback will be reported."""
+        """Give up on a connect attempt: mark it closed, and ask Android to drop
+        whatever it has. Any report that still arrives (none for a link that never
+        came up; a disconnect for one that did) stops at the closed guard."""
         self._closed = True
         self._bridge.disconnect()
 
     # --- the Connection interface ---
 
     async def read(self, characteristic: UUID) -> bytes:
-        async with self._gatt_lock:
-            self._check_open()
-            future = self._loop.create_future()
-            self._reads[characteristic] = future
-            if not self._bridge.read(str(characteristic)):
-                del self._reads[characteristic]
-                raise BluetoothError(f"the read of {characteristic} was refused")
-            return await future
+        return await self._operation(
+            self._reads,
+            characteristic,
+            partial(self._bridge.read, str(characteristic)),
+            f"the read of {characteristic}",
+        )
 
     async def write(self, characteristic: UUID, data: bytes) -> None:
         key = str(characteristic)
         for start in range(0, len(data), self.max_write_length):
             chunk = data[start : start + self.max_write_length]
-            # Flow control: the next write goes out only after Android reports
-            # this one, so write-without-response never overruns the stack.
-            async with self._gatt_lock:
-                self._check_open()
-                future = self._loop.create_future()
-                self._writes[characteristic] = future
-                if not self._bridge.writeNoResponse(key, chunk):
-                    del self._writes[characteristic]
-                    raise BluetoothError(f"the write to {characteristic} was refused")
-                await future
+            # Flow control, one chunk at a time: the next write goes out only
+            # after Android reports this one, so write-without-response never
+            # overruns the stack. Two writers would interleave by chunk; the
+            # client runs one command at a time.
+            await self._operation(
+                self._writes,
+                characteristic,
+                partial(self._bridge.writeNoResponse, key, chunk),
+                f"the write to {characteristic}",
+            )
 
     async def subscribe(
         self, characteristic: UUID, on_notify: Callable[[bytes], None]
     ) -> None:
         # Pairing: the transfer characteristic is encrypted, so on a first
         # connection this call is where Android shows its pairing dialog. A
-        # refusal arrives as a GATT status that _error turns into PairingFailed.
+        # pairing that fails arrives as the descriptor write's GATT status, which
+        # _error turns into PairingFailed; a request Android declines to send at
+        # all is refused here like any other operation.
+        self._subscribers[characteristic] = on_notify
+        try:
+            await self._operation(
+                self._notify_requests,
+                characteristic,
+                partial(self._bridge.setNotify, str(characteristic), True),
+                f"notifications on {characteristic}",
+            )
+        except BaseException:
+            self._subscribers.pop(characteristic, None)
+            raise
+
+    async def _operation(
+        self,
+        table: dict[UUID, asyncio.Future],
+        key: UUID,
+        issue: Callable[[], bool],
+        what: str,
+    ):
+        """Issue one GATT operation and await its callback, holding the lock from
+        the request until the answer; ``issue`` returning False is a refusal."""
         async with self._gatt_lock:
+            await self._settle_owed()
             self._check_open()
-            self._subscribers[characteristic] = on_notify
             future = self._loop.create_future()
-            self._notify_requests[characteristic] = future
-            if not self._bridge.setNotify(str(characteristic), True):
-                del self._notify_requests[characteristic]
-                del self._subscribers[characteristic]
-                raise BluetoothError(f"notifications on {characteristic} were refused")
-            await future
+            table[key] = future
+            if not issue():
+                del table[key]
+                raise BluetoothError(f"{what} was refused")
+            try:
+                return await future
+            except asyncio.CancelledError:
+                # Android still owes the callback, and refuses the next operation
+                # until it lands: leave a future in the cancelled one's place for
+                # the answer, and make the next operation wait for it first.
+                if table.get(key) is future:
+                    owed = self._loop.create_future()
+                    table[key] = owed
+                    self._owed = owed
+                raise
+
+    async def _settle_owed(self) -> None:
+        owed, self._owed = self._owed, None
+        if owed is None or owed.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(owed), CONNECT_TIMEOUT)
+        except TimeoutError:
+            # Only a dead link stays silent this long; the drop will follow.
+            log.warning("no answer from Android for a cancelled operation; carrying on")
+        except BluetoothError:
+            pass  # the link closed meanwhile; _check_open reports it
+        except asyncio.CancelledError:
+            if not owed.done():
+                self._owed = owed  # still owed: the next operation waits for it
+            raise
 
     async def disconnect(self) -> None:
         if self._closed:
@@ -590,7 +655,9 @@ class AndroidConnection:
 
     def _handle_disconnect(self, error: BluetoothError | None) -> None:
         if self._closed:
-            return  # already reported: by Android, by the adapter going off, or by a timeout
+            # Already reported (by Android, by the adapter going off, by a
+            # timeout, or by close), or abandoned: nobody listens any more.
+            return
         self._closed = True
         if not self._connected.done():
             # The link never came up: the connect attempt fails; nobody listens yet.
@@ -602,6 +669,8 @@ class AndroidConnection:
                 )
             )
             self._connected.set_exception(failure)
+            # A disconnect() on the attempt is waiting for this report too.
+            _resolve(self._close_future, None)
             return
         if self._close_future is not None:
             failure = None  # the close was requested

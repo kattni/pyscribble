@@ -852,3 +852,110 @@ async def test_a_dropped_bond_turns_a_refused_status_into_bond_lost():
             connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None),
             lambda: bridge.events.descriptor_written(str(TRANSFER_CHARACTERISTIC), 133),
         )
+
+
+# --- polish: close, early events, the address, pending-attempt disconnects, cancelled operations ---
+
+
+async def test_close_ends_an_open_connection_and_the_scan():
+    transport, bridge, connection = await connected()
+    events = []
+    connection.on_disconnect = events.append
+    found = []
+    transport.start_scan(found.append)
+    pending = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    await settle()
+    transport.close()
+    assert len(events) == 1 and isinstance(events[0], Disconnected)
+    assert "closed" in str(events[0])
+    with pytest.raises(Disconnected):
+        await pending
+    assert bridge.calls[-1] == ("close",)
+    bridge.events.scan_result(ADDRESS, "CIRCUITPY5919", -60, [])
+    await settle()
+    assert found == []  # nothing listens after close
+
+
+async def test_a_services_discovered_before_set_up_is_ignored():
+    transport, bridge, _ = make()
+    errors = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda loop, context: errors.append(context)
+    )
+    task = asyncio.ensure_future(transport.reconnect(ADDRESS, 1))
+    await settle()
+    # Both land on the same turn: the link is up, and a discovery report arrives
+    # before set-up has asked for one.
+    bridge.events.connected()
+    bridge.events.services_discovered(0)
+    await settle()
+    assert errors == []
+    bridge.events.services_discovered(0)  # the answer to set-up's own request
+    await settle()
+    bridge.events.mtu_changed(247, 0)
+    connection = await task
+    assert connection.max_write_length == 244
+
+
+async def test_a_malformed_address_is_a_connect_timeout():
+    transport, bridge, _ = make()
+    with pytest.raises(ConnectTimeout, match="not a Bluetooth address"):
+        await transport.reconnect("de:64:38:40:59:19", 1)  # Android wants upper case
+    assert bridge.calls == []  # never handed to Android, whose getRemoteDevice throws
+    assert transport._connection is None
+
+
+async def test_disconnecting_a_pending_attempt_the_bridge_saw_connected_returns_at_once():
+    transport, bridge, _ = make()
+    task = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
+    await settle()
+    # Android has seen the link come up, but its report has not reached the loop:
+    # the bridge answers True and a disconnect report will follow.
+    bridge.connected = True
+    connection = transport._connection
+    await asyncio.wait_for(connection.disconnect(), 1)
+    with pytest.raises(ConnectTimeout):
+        await task
+    assert connection._closed
+
+
+async def test_a_cancelled_read_does_not_hand_its_late_answer_to_the_next_read():
+    transport, bridge, connection = await connected()
+    first = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    await settle()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    await settle()
+    reads = [call for call in bridge.calls if call[0] == "read"]
+    assert len(reads) == 1  # Android still owes the first answer; the second waits
+    bridge.events.characteristic_read(str(VERSION_CHARACTERISTIC), b"old", 0)
+    await settle()
+    assert len([call for call in bridge.calls if call[0] == "read"]) == 2
+    assert not second.done()
+    bridge.events.characteristic_read(str(VERSION_CHARACTERISTIC), b"new", 0)
+    assert await second == b"new"
+
+
+async def test_the_next_operation_stops_waiting_for_a_cancelled_ones_answer(
+    monkeypatch, caplog
+):
+    import pyscribble.ble.android as module
+
+    monkeypatch.setattr(module, "CONNECT_TIMEOUT", 0.05)
+    transport, bridge, connection = await connected()
+    first = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    await settle()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.ensure_future(connection.read(TRANSFER_CHARACTERISTIC))
+    await settle()
+    assert len([call for call in bridge.calls if call[0] == "read"]) == 1
+    with caplog.at_level("WARNING", logger="pyscribble.ble.android"):
+        await asyncio.sleep(0.1)  # Android never answers the cancelled read
+    assert len([call for call in bridge.calls if call[0] == "read"]) == 2
+    assert "cancelled" in caplog.text
+    bridge.events.characteristic_read(str(TRANSFER_CHARACTERISTIC), b"x", 0)
+    assert await second == b"x"
