@@ -18,8 +18,11 @@ from pyscribble.ble.transport import (
     BluetoothError,
     BluetoothOff,
     BluetoothUnauthorized,
+    BondLost,
     ConnectTimeout,
     Device,
+    Disconnected,
+    PairingFailed,
     ServiceNotFound,
 )
 from pyscribble.protocol.filetransfer import (
@@ -441,3 +444,259 @@ def test_a_null_value_from_the_bridge_becomes_empty_bytes():
 
     assert _to_bytes(None) == b""  # a failed read on Android 12 carries no value
     assert _to_bytes([-1, 2]) == b"\xff\x02"  # a Java byte[] arrives signed
+
+
+# --- reads, writes, notifications ------------------------------------------------
+
+
+async def test_read_returns_the_value():
+    transport, bridge, connection = await connected()
+    value = await drive(
+        connection.read(VERSION_CHARACTERISTIC),
+        lambda: bridge.events.characteristic_read(
+            str(VERSION_CHARACTERISTIC), b"\x04\x00\x00\x00", 0
+        ),
+    )
+    assert value == b"\x04\x00\x00\x00"
+    assert bridge.calls[-1] == ("read", str(VERSION_CHARACTERISTIC))
+
+
+async def test_read_failure_status_is_a_bluetooth_error():
+    transport, bridge, connection = await connected()
+    with pytest.raises(BluetoothError, match="GATT status 2"):
+        await drive(
+            connection.read(VERSION_CHARACTERISTIC),
+            lambda: bridge.events.characteristic_read(
+                str(VERSION_CHARACTERISTIC), b"", 2
+            ),
+        )
+
+
+async def test_write_splits_at_the_write_length_and_waits_for_each_completion():
+    transport, bridge, connection = await connected()
+    connection.max_write_length = 4
+
+    def fire():
+        bridge.events.characteristic_written(str(TRANSFER_CHARACTERISTIC), 0)
+
+    await drive(
+        connection.write(TRANSFER_CHARACTERISTIC, b"abcdefghij"), fire, fire, fire
+    )
+    writes = [call for call in bridge.calls if call[0] == "write"]
+    assert writes == [
+        ("write", str(TRANSFER_CHARACTERISTIC), b"abcd"),
+        ("write", str(TRANSFER_CHARACTERISTIC), b"efgh"),
+        ("write", str(TRANSFER_CHARACTERISTIC), b"ij"),
+    ]
+
+
+async def test_the_next_chunk_waits_for_the_previous_completion():
+    transport, bridge, connection = await connected()
+    connection.max_write_length = 4
+    task = asyncio.ensure_future(connection.write(TRANSFER_CHARACTERISTIC, b"abcdefgh"))
+    await settle()
+    assert [call for call in bridge.calls if call[0] == "write"] == [
+        ("write", str(TRANSFER_CHARACTERISTIC), b"abcd")
+    ]
+    bridge.events.characteristic_written(str(TRANSFER_CHARACTERISTIC), 0)
+    await settle()
+    assert len([call for call in bridge.calls if call[0] == "write"]) == 2
+    bridge.events.characteristic_written(str(TRANSFER_CHARACTERISTIC), 0)
+    await task
+
+
+async def test_write_failure_status_is_a_bluetooth_error():
+    transport, bridge, connection = await connected()
+    with pytest.raises(BluetoothError, match="GATT status 13"):
+        await drive(
+            connection.write(TRANSFER_CHARACTERISTIC, b"abc"),
+            lambda: bridge.events.characteristic_written(
+                str(TRANSFER_CHARACTERISTIC), 13
+            ),
+        )
+
+
+async def test_subscribe_enables_notifications_and_delivers_changes():
+    transport, bridge, connection = await connected()
+    received = []
+    await drive(
+        connection.subscribe(TRANSFER_CHARACTERISTIC, received.append),
+        lambda: bridge.events.descriptor_written(str(TRANSFER_CHARACTERISTIC), 0),
+    )
+    assert bridge.calls[-1] == ("setNotify", str(TRANSFER_CHARACTERISTIC), True)
+    bridge.events.characteristic_changed(str(TRANSFER_CHARACTERISTIC), b"\x10\x00")
+    bridge.events.characteristic_changed(str(TX_CHARACTERISTIC), b"not subscribed")
+    await settle()
+    assert received == [b"\x10\x00"]
+
+
+@pytest.mark.parametrize("status", [5, 15, 137])
+async def test_pairing_statuses_are_pairing_failed_without_a_bond(status):
+    transport, bridge, connection = await connected()
+    with pytest.raises(PairingFailed) as info:
+        await drive(
+            connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None),
+            lambda: bridge.events.descriptor_written(
+                str(TRANSFER_CHARACTERISTIC), status
+            ),
+        )
+    assert not isinstance(info.value, BondLost)
+
+
+async def test_pairing_statuses_are_bond_lost_with_a_bond():
+    transport, bridge, _ = make()
+    bridge.bonded.add(ADDRESS)
+    connection = await drive(
+        transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
+        bridge.events.connected,
+        lambda: bridge.events.services_discovered(0),
+        lambda: bridge.events.mtu_changed(247, 0),
+    )
+    with pytest.raises(BondLost):
+        await drive(
+            connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None),
+            lambda: bridge.events.descriptor_written(str(TRANSFER_CHARACTERISTIC), 15),
+        )
+
+
+async def test_a_refused_operation_raises_instead_of_hanging():
+    transport, bridge, connection = await connected()
+    bridge.refuse.update({"read", "write", "setNotify"})
+    with pytest.raises(BluetoothError, match="refused"):
+        await asyncio.wait_for(connection.read(VERSION_CHARACTERISTIC), 1)
+    with pytest.raises(BluetoothError, match="refused"):
+        await asyncio.wait_for(connection.write(TRANSFER_CHARACTERISTIC, b"x"), 1)
+    with pytest.raises(BluetoothError, match="refused"):
+        await asyncio.wait_for(
+            connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None), 1
+        )
+
+
+# --- disconnects and the adapter -------------------------------------------------
+
+
+async def test_a_drop_fires_on_disconnect_once_and_fails_pending_futures():
+    transport, bridge, connection = await connected()
+    events = []
+    connection.on_disconnect = events.append
+    pending = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    await settle()
+    bridge.events.disconnected(8)
+    bridge.events.disconnected(8)
+    await settle()
+    with pytest.raises(Disconnected):
+        await pending
+    assert len(events) == 1 and isinstance(events[0], Disconnected)
+    with pytest.raises(Disconnected):
+        await connection.read(VERSION_CHARACTERISTIC)
+
+
+async def test_a_requested_disconnect_fires_none():
+    transport, bridge, connection = await connected()
+    events = []
+    connection.on_disconnect = events.append
+    await connection.disconnect()  # the fake reports the close on the next turn
+    assert events == [None]
+    assert bridge.calls[-1] == ("disconnect",)
+
+
+async def test_disconnect_when_android_has_nothing_to_close_returns_at_once():
+    transport, bridge, connection = await connected()
+    bridge.connected = False  # the bridge will answer False: no callback is coming
+    events = []
+    connection.on_disconnect = events.append
+    await asyncio.wait_for(connection.disconnect(), 1)
+    assert events == [None]
+
+
+async def test_disconnect_without_a_callback_gives_up_after_the_timeout(monkeypatch):
+    import pyscribble.ble.android as module
+
+    monkeypatch.setattr(module, "CONNECT_TIMEOUT", 0.05)
+    transport, bridge, connection = await connected()
+    bridge.silent_disconnect = True  # Android never reports the close
+    events = []
+    connection.on_disconnect = events.append
+    await connection.disconnect()
+    assert events == [None]
+    assert connection._closed
+
+
+async def test_adapter_off_ends_the_connection_once():
+    transport, bridge, connection = await connected()
+    events = []
+    connection.on_disconnect = events.append
+    bridge.events.adapter_state_changed(13)  # STATE_TURNING_OFF
+    bridge.events.adapter_state_changed(10)  # STATE_OFF
+    await settle()
+    assert len(events) == 1 and isinstance(events[0], Disconnected)
+    assert "Bluetooth is off" in str(events[0])
+
+
+async def test_adapter_off_fails_a_connect_in_flight():
+    transport, bridge, _ = make()
+    with pytest.raises(BluetoothOff):
+        await drive(
+            transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
+            lambda: bridge.events.adapter_state_changed(10),
+        )
+
+
+async def test_adapter_back_on_reissues_a_requested_scan():
+    transport, bridge, _ = make()
+    transport.start_scan(lambda device: None)
+    bridge.events.adapter_state_changed(10)
+    bridge.events.adapter_state_changed(12)
+    await settle()
+    assert bridge.calls == [("startScan",), ("startScan",)]
+
+
+async def test_a_second_connect_closes_the_first_link():
+    transport, bridge, first = await connected()
+    second = await drive(
+        transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
+        bridge.events.connected,
+        lambda: bridge.events.services_discovered(0),
+        lambda: bridge.events.mtu_changed(247, 0),
+    )
+    assert first._closed and not second._closed
+
+
+async def test_bond_state_changes_are_logged(caplog):
+    transport, bridge, _ = make()
+    with caplog.at_level("INFO", logger="pyscribble.ble.android"):
+        bridge.events.bond_state_changed(ADDRESS, 12, 11)
+        await settle()
+    assert f"bond with {ADDRESS} changed from 11 to 12" in caplog.text
+
+
+# --- carried from the bridge review: one GATT operation at a time ----------------
+
+
+async def test_gatt_operations_are_serialized():
+    transport, bridge, connection = await connected()
+    first = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    second = asyncio.ensure_future(connection.read(TRANSFER_CHARACTERISTIC))
+    await settle()
+    reads = [call for call in bridge.calls if call[0] == "read"]
+    assert reads == [("read", str(VERSION_CHARACTERISTIC))]  # the second waits
+    bridge.events.characteristic_read(
+        str(VERSION_CHARACTERISTIC), b"\x04\x00\x00\x00", 0
+    )
+    await settle()
+    reads = [call for call in bridge.calls if call[0] == "read"]
+    assert reads[1] == ("read", str(TRANSFER_CHARACTERISTIC))
+    bridge.events.characteristic_read(str(TRANSFER_CHARACTERISTIC), b"x", 0)
+    assert await first == b"\x04\x00\x00\x00"
+    assert await second == b"x"
+
+
+async def test_a_failed_read_without_a_value_still_fails_the_read():
+    transport, bridge, connection = await connected()
+    with pytest.raises(BluetoothError, match="GATT status 2"):
+        await drive(
+            connection.read(VERSION_CHARACTERISTIC),
+            lambda: bridge.events.characteristic_read(
+                str(VERSION_CHARACTERISTIC), None, 2
+            ),
+        )

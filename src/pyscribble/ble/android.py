@@ -20,6 +20,7 @@ from pyscribble.ble.transport import (
     BluetoothError,
     BluetoothOff,
     BluetoothUnauthorized,
+    BondLost,
     ConnectTimeout,
     Device,
     Disconnected,
@@ -391,6 +392,10 @@ class AndroidConnection:
         self._subscribers: dict[UUID, Callable[[bytes], None]] = {}
         self._close_future: asyncio.Future | None = None
         self._closed = False
+        # Android allows one outstanding GATT operation per connection, across
+        # characteristics: every read, write, and subscribe holds this until
+        # its callback arrives.
+        self._gatt_lock = asyncio.Lock()
 
     # --- set-up, awaited by the transport right after the link is up ---
 
@@ -415,6 +420,50 @@ class AndroidConnection:
         """Give up on a connect that never answered: no callback will be reported."""
         self._closed = True
         self._bridge.disconnect()
+
+    # --- the Connection interface ---
+
+    async def read(self, characteristic: UUID) -> bytes:
+        async with self._gatt_lock:
+            self._check_open()
+            future = self._loop.create_future()
+            self._reads[characteristic] = future
+            if not self._bridge.read(str(characteristic)):
+                del self._reads[characteristic]
+                raise BluetoothError(f"the read of {characteristic} was refused")
+            return await future
+
+    async def write(self, characteristic: UUID, data: bytes) -> None:
+        key = str(characteristic)
+        for start in range(0, len(data), self.max_write_length):
+            chunk = data[start : start + self.max_write_length]
+            # Flow control: the next write goes out only after Android reports
+            # this one, so write-without-response never overruns the stack.
+            async with self._gatt_lock:
+                self._check_open()
+                future = self._loop.create_future()
+                self._writes[characteristic] = future
+                if not self._bridge.writeNoResponse(key, chunk):
+                    del self._writes[characteristic]
+                    raise BluetoothError(f"the write to {characteristic} was refused")
+                await future
+
+    async def subscribe(
+        self, characteristic: UUID, on_notify: Callable[[bytes], None]
+    ) -> None:
+        # Pairing: the transfer characteristic is encrypted, so on a first
+        # connection this call is where Android shows its pairing dialog. A
+        # refusal arrives as a GATT status that _error turns into PairingFailed.
+        async with self._gatt_lock:
+            self._check_open()
+            self._subscribers[characteristic] = on_notify
+            future = self._loop.create_future()
+            self._notify_requests[characteristic] = future
+            if not self._bridge.setNotify(str(characteristic), True):
+                del self._notify_requests[characteristic]
+                del self._subscribers[characteristic]
+                raise BluetoothError(f"notifications on {characteristic} were refused")
+            await future
 
     async def disconnect(self) -> None:
         if self._closed:
@@ -453,6 +502,47 @@ class AndroidConnection:
             mtu = None
         if self._mtu is not None:
             _resolve(self._mtu, mtu)
+
+    def _characteristic_read(self, uuid: UUID, value: bytes, status: int) -> None:
+        future = self._reads.pop(uuid, None)
+        if future is None or future.done():
+            return
+        if status == _GATT_SUCCESS:
+            future.set_result(value)
+        else:
+            future.set_exception(self._error(status, f"the read of {uuid}"))
+
+    def _characteristic_written(self, uuid: UUID, status: int) -> None:
+        future = self._writes.pop(uuid, None)
+        if future is None or future.done():
+            return
+        if status == _GATT_SUCCESS:
+            future.set_result(None)
+        else:
+            future.set_exception(self._error(status, f"the write to {uuid}"))
+
+    def _characteristic_changed(self, uuid: UUID, value: bytes) -> None:
+        callback = self._subscribers.get(uuid)
+        if callback is not None:
+            callback(value)
+
+    def _descriptor_written(self, uuid: UUID, status: int) -> None:
+        future = self._notify_requests.pop(uuid, None)
+        if future is None or future.done():
+            return
+        if status == _GATT_SUCCESS:
+            future.set_result(None)
+        else:
+            self._subscribers.pop(uuid, None)
+            future.set_exception(self._error(status, f"notifications on {uuid}"))
+
+    def _error(self, status: int, what: str) -> BluetoothError:
+        """Map a GATT status onto the transport's errors."""
+        if status in _PAIRING_STATUSES:
+            text = f"{what}: the pairing step did not complete (GATT status {status})"
+            # Bonded here but refused there: the board no longer has the key.
+            return BondLost(text) if self._bonded_at_connect else PairingFailed(text)
+        return BluetoothError(f"{what} failed: GATT status {status}")
 
     def _disconnected(self, status: int) -> None:
         error = (
