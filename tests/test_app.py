@@ -1077,5 +1077,18 @@ def test_the_test_entry_runs_pytest_off_the_main_thread_on_android(monkeypatch):
     assert ran_on[0] is not threading.main_thread()
     monkeypatch.delattr(sys, "getandroidapilevel")
     ran_on.clear()
-    entry.main()  # elsewhere pytest runs in place
-    assert ran_on == [threading.main_thread()]
+    entry.main()  # elsewhere pytest runs in place, on whatever thread called it
+    assert ran_on == [threading.current_thread()]
+
+
+def test_the_test_entry_forces_auto_asyncio_mode(monkeypatch, capsys):
+    # The phone bundles no pyproject.toml, so the suite's asyncio_mode must travel
+    # with the entry or every async test errors at setup on the device.
+    from tests import pyscribble as entry
+
+    seen = []
+    monkeypatch.setattr(entry.pytest, "main", lambda args: seen.append(args) or 0)
+    entry.run_tests()
+    assert "asyncio_mode=auto" in seen[0]
+    assert seen[0][seen[0].index("asyncio_mode=auto") - 1] == "-o"
+    assert ">>>>>>>>>> EXIT 0 <<<<<<<<<<" in capsys.readouterr().out

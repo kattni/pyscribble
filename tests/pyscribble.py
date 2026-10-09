@@ -21,6 +21,9 @@ def run_tests():
             "--color=no",
             "-o",
             f"cache_dir={tempfile.gettempdir()}/.pytest_cache",
+            # The phone bundles no pyproject.toml, so the suite's mode travels here.
+            "-o",
+            "asyncio_mode=auto",
             *args,
         ]
     )

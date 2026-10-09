@@ -69,23 +69,28 @@ class Board:
 @pytest.fixture
 async def board(board_name, make_transport):
     transport = make_transport(asyncio.get_running_loop())
-    await transport.wait_ready()
-    device = await find_board(transport, board_name)
-    connection = await transport.connect(device, CONNECT_TIMEOUT)
-    handle = Board(transport, device, connection, FileTransferClient(connection))
+    handle = None
     try:
-        await asyncio.wait_for(handle.client.start(), PAIRING_TIMEOUT)
-    except BaseException:
-        await _close_quietly(handle.connection)  # never leave a half-open link behind
-        raise
-    try:
+        await transport.wait_ready()
+        device = await find_board(transport, board_name)
+        connection = await transport.connect(device, CONNECT_TIMEOUT)
+        client = FileTransferClient(connection)
+        try:
+            await asyncio.wait_for(client.start(), PAIRING_TIMEOUT)
+        except BaseException:
+            await _close_quietly(connection)  # never leave a half-open link behind
+            raise
+        handle = Board(transport, device, connection, client)
         yield handle
     finally:
-        await _remove_scratch(handle)
-        await _close_quietly(handle.connection)
+        if handle is not None:
+            await _remove_scratch(handle)
+            await _close_quietly(handle.connection)
         close = getattr(transport, "close", None)
         if close is not None:
-            close()  # the Android transport holds a receiver and a GATT per test
+            # The Android transport holds a receiver and a GATT per test; release
+            # them whether or not set-up got as far as a link.
+            close()
 
 
 async def _remove_scratch(handle: Board) -> None:

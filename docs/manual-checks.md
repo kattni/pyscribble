@@ -71,8 +71,10 @@ within a metre.
       Editing and Console sections apply unchanged.
 - [ ] Turn Bluetooth off in Quick Settings: the connect screen reads "Turn on
       Bluetooth". Turn it on, Retry: the board reconnects without pairing again.
-- [ ] Forget the board in the phone's Bluetooth settings while connected, then Retry:
-      the lost-bond sentence appears; pair again and the files screen returns.
+- [ ] Make the board forget its bond while the phone keeps it (reset the board, then
+      reset again during the fast blue blink: entering discovery mode erases its
+      bonds). Tap the board: the lost-bond sentence appears. Forget the board in the
+      phone's Bluetooth settings, tap it again, Pair: the files screen returns.
 
 ## Dropped connections
 
