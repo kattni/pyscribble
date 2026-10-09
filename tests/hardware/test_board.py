@@ -38,6 +38,19 @@ def scratch_payload(size: int) -> bytes:
     return (header + body)[:size]
 
 
+KNOWN_BOARDS: dict[str, object] = {}
+"""Boards found by name this session, so later tests reconnect instead of scanning:
+Android blocks an app's sixth scan start within 30 seconds."""
+
+
+async def locate_board(transport, name: str):
+    device = KNOWN_BOARDS.get(name)
+    if device is None:
+        device = await find_board(transport, name)
+        KNOWN_BOARDS[name] = device
+    return device
+
+
 async def find_board(transport, name: str):
     loop = asyncio.get_running_loop()
     found = loop.create_future()
@@ -72,7 +85,7 @@ async def board(board_name, make_transport):
     handle = None
     try:
         await transport.wait_ready()
-        device = await find_board(transport, board_name)
+        device = await locate_board(transport, board_name)
         connection = await transport.connect(device, CONNECT_TIMEOUT)
         client = FileTransferClient(connection)
         try:

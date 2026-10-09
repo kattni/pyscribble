@@ -50,6 +50,8 @@ _MIN_WRITE_LENGTH = 20
 _MAX_WRITE_LENGTH = 512
 _PERMISSION_GRANTED = 0  # PackageManager.PERMISSION_GRANTED
 _STATE_ON = 12  # BluetoothAdapter.STATE_ON
+_BOND_NONE = 10  # BluetoothDevice.BOND_NONE
+_BOND_BONDED = 12  # BluetoothDevice.BOND_BONDED
 _GATT_SUCCESS = 0
 # GATT_INSUFFICIENT_AUTHENTICATION, GATT_INSUFFICIENT_ENCRYPTION, GATT_AUTH_FAIL:
 # the pairing step did not complete, or a bond one side kept is gone.
@@ -297,6 +299,8 @@ class AndroidTransport:
         return await self._connect(device_id, timeout)
 
     async def _connect(self, address: str, timeout: float) -> AndroidConnection:
+        if not self._bridge.isEnabled():
+            raise BluetoothOff()  # the sibling checks readiness first too
         if self._connection is not None and not self._connection._closed:
             await self._connection.disconnect()
         connection = AndroidConnection(
@@ -308,6 +312,8 @@ class AndroidTransport:
             # callback will follow, so do not wait for one.
             connection._closed = True
             self._connection = None
+            if not self._bridge.isEnabled():
+                raise BluetoothOff()
             raise ConnectTimeout("Android refused the connection request")
         try:
             await asyncio.wait_for(asyncio.shield(connection._connected), timeout)
@@ -319,6 +325,11 @@ class AndroidTransport:
         except asyncio.CancelledError:
             # The session cancels a connect when the user chooses another board:
             # the attempt or the link must not stay alive with no owner.
+            connection._abandon()
+            raise
+        except BluetoothError:
+            # A drop or the adapter going off before the link came up: release
+            # the attempt, or a GATT that connects after all has no owner.
             connection._abandon()
             raise
         try:
@@ -371,6 +382,17 @@ class AndroidTransport:
 
     def _bond_state_changed(self, address: str, state: int, previous: int) -> None:
         log.info("bond with %s changed from %d to %d", address, previous, state)
+        connection = self._connection
+        if (
+            state == _BOND_NONE
+            and previous == _BOND_BONDED
+            and connection is not None
+            and not connection._closed
+            and connection._address == address
+        ):
+            # Android dropped the bond under a live link: the board refused the
+            # key this phone kept. Whatever fails next is the lost bond.
+            connection._bond_lost = True
 
 
 class AndroidConnection:
@@ -386,6 +408,7 @@ class AndroidConnection:
         self._discovery: asyncio.Future | None = None
         self._mtu: asyncio.Future | None = None
         self._bonded_at_connect = False
+        self._bond_lost = False  # Android dropped the bond while this link was up
         self._reads: dict[UUID, asyncio.Future] = {}
         self._writes: dict[UUID, asyncio.Future] = {}
         self._notify_requests: dict[UUID, asyncio.Future] = {}
@@ -538,6 +561,10 @@ class AndroidConnection:
 
     def _error(self, status: int, what: str) -> BluetoothError:
         """Map a GATT status onto the transport's errors."""
+        if self._bond_lost:
+            return BondLost(
+                f"{what}: Android dropped its bond with the board (GATT status {status})"
+            )
         if status in _PAIRING_STATUSES:
             text = f"{what}: the pairing step did not complete (GATT status {status})"
             # Bonded here but refused there: the board no longer has the key.
@@ -571,17 +598,25 @@ class AndroidConnection:
             failure = None  # the close was requested
         elif isinstance(error, PairingFailed):
             failure = error  # the bond is gone; say so rather than "disconnected"
+        elif self._bond_lost:
+            failure = BondLost(
+                "Android dropped its bond with the board"
+                + (f": {error}" if error else "")
+            )
         else:
             failure = Disconnected(str(error) if error else "the board disconnected")
         pending = [
             *self._reads.values(),
             *self._writes.values(),
             *self._notify_requests.values(),
-            self._discovery,
-            self._mtu,
         ]
         for future in pending:
             _fail(future, failure or Disconnected("the connection was closed"))
+        # Set-up was still running: the connect itself fails, with the adapter's
+        # own error when that is the cause, so the app says "turn on Bluetooth".
+        setup_failure = error if isinstance(error, BluetoothOff) else failure
+        for future in (self._discovery, self._mtu):
+            _fail(future, setup_failure or Disconnected("the connection was closed"))
         self._reads.clear()
         self._writes.clear()
         self._notify_requests.clear()

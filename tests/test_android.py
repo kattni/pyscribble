@@ -299,6 +299,9 @@ async def test_a_drop_during_connect_is_a_connect_timeout():
             transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
             lambda: bridge.events.disconnected(133),
         )
+    # The failed attempt is released on Android's side too, so a GATT that
+    # connects after all never ends up with no Python owner.
+    assert bridge.calls[-1] == ("disconnect",)
 
 
 async def test_a_board_without_the_file_transfer_service_is_refused():
@@ -699,4 +702,59 @@ async def test_a_failed_read_without_a_value_still_fails_the_read():
             lambda: bridge.events.characteristic_read(
                 str(VERSION_CHARACTERISTIC), None, 2
             ),
+        )
+
+
+# --- from the whole-plan review: Bluetooth off at connect, and a dropped bond -----
+
+
+async def test_connect_while_bluetooth_is_off_raises_bluetooth_off():
+    transport, bridge, _ = make()
+    bridge.enabled = False
+    with pytest.raises(BluetoothOff):
+        await transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1)
+    assert bridge.calls == []  # not even an attempt Android would refuse
+
+
+async def test_adapter_off_during_set_up_raises_bluetooth_off():
+    transport, bridge, _ = make()
+    with pytest.raises(BluetoothOff):
+        await drive(
+            transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
+            bridge.events.connected,
+            lambda: bridge.events.adapter_state_changed(10),
+        )
+
+
+async def test_a_bond_android_drops_mid_link_is_reported_as_lost():
+    transport, bridge, _ = make()
+    bridge.bonded.add(ADDRESS)
+    connection = await drive(
+        transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
+        bridge.events.connected,
+        lambda: bridge.events.services_discovered(0),
+        lambda: bridge.events.mtu_changed(247, 0),
+    )
+    events = []
+    connection.on_disconnect = events.append
+    pending = asyncio.ensure_future(
+        connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None)
+    )
+    await settle()
+    bridge.events.bond_state_changed(ADDRESS, 10, 12)  # BONDED -> NONE
+    bridge.events.disconnected(19)  # the board hung up on the stale key
+    await settle()
+    with pytest.raises(BondLost):
+        await pending
+    assert len(events) == 1 and isinstance(events[0], BondLost)
+
+
+async def test_a_dropped_bond_turns_a_refused_status_into_bond_lost():
+    transport, bridge, connection = await connected()
+    bridge.events.bond_state_changed(ADDRESS, 10, 12)
+    await settle()
+    with pytest.raises(BondLost):
+        await drive(
+            connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None),
+            lambda: bridge.events.descriptor_written(str(TRANSFER_CHARACTERISTIC), 133),
         )
