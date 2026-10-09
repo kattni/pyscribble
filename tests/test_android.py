@@ -946,7 +946,7 @@ async def test_a_malformed_address_is_a_connect_timeout():
     assert transport._connection is None
 
 
-async def test_disconnecting_a_pending_attempt_the_bridge_saw_connected_returns_at_once():
+async def test_disconnecting_a_pending_attempt_the_bridge_saw_connected_returns_when_the_report_lands():
     transport, bridge, _ = make()
     task = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
     await settle()
@@ -1235,3 +1235,58 @@ async def test_an_answer_fired_before_the_request_returns_still_lands():
     transport, bridge, _ = make(bridge_class=EagerBridge)
     connection = await drive(transport.reconnect(ADDRESS, 1), bridge.events.connected)
     assert connection.max_write_length == 244
+
+
+async def test_an_answer_and_a_cancel_on_the_same_turn_leave_nothing_unretrieved():
+    transport, bridge, connection = await connected()
+    errors = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda loop, context: errors.append(context["message"])
+    )
+    task = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    await settle()
+    bridge.events.characteristic_read(str(VERSION_CHARACTERISTIC), b"", 2)
+    await asyncio.sleep(0)  # the failing answer lands; the read has not resumed yet
+    task.cancel()  # a timeout on the same turn: the answer is nobody's now
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    del transport, bridge, connection, task
+    gc.collect()
+    assert errors == []
+
+
+async def test_abandoning_an_attempt_releases_a_disconnect_waiting_on_it():
+    transport, bridge, _ = make()
+    task = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
+    await settle()
+    bridge.connected = True  # Android saw the link; its report is still on its way
+    waiter = asyncio.ensure_future(transport._connection.disconnect())
+    task.cancel()  # runs right after the disconnect has asked the bridge, before the report
+    with pytest.raises(asyncio.CancelledError):
+        await task  # abandoned under the waiter: the report then stops at the guard
+    await asyncio.wait_for(waiter, 1)  # not CONNECT_TIMEOUT later through the fallback
+
+
+async def test_a_subscribe_cancelled_in_the_queue_leaves_an_earlier_subscriber_alone():
+    transport, bridge, connection = await connected()
+    got = []
+    await drive(
+        connection.subscribe(TRANSFER_CHARACTERISTIC, got.append),
+        lambda: bridge.events.descriptor_written(str(TRANSFER_CHARACTERISTIC), 0),
+    )
+    holder = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    await settle()
+    second = asyncio.ensure_future(
+        connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None)
+    )
+    await settle()  # queued behind the read, nothing registered yet
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    bridge.events.characteristic_read(str(VERSION_CHARACTERISTIC), b"v", 0)
+    await asyncio.wait_for(holder, 1)
+    bridge.events.characteristic_changed(str(TRANSFER_CHARACTERISTIC), b"\x10")
+    await settle()
+    assert got == [b"\x10"]  # the first subscription is still in place

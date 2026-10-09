@@ -1105,6 +1105,7 @@ def test_the_test_entry_prints_a_failure_marker_when_pytest_itself_raises(
         raise failure
 
     monkeypatch.setattr(entry.pytest, "main", broken_main)
+    monkeypatch.setattr(entry.os, "chdir", lambda path: None)  # leave the cwd alone
     monkeypatch.setattr(sys, "argv", ["pyscribble"])
     entry.run_tests()
     captured = capsys.readouterr()
@@ -1134,6 +1135,7 @@ def test_the_test_entry_forces_auto_asyncio_mode(monkeypatch, capsys):
 
     seen = []
     monkeypatch.setattr(entry.pytest, "main", lambda args: seen.append(args) or 0)
+    monkeypatch.setattr(entry.os, "chdir", lambda path: None)  # leave the cwd alone
     monkeypatch.setattr(sys, "argv", ["pyscribble"])  # the entry appends argv[1:]
     entry.run_tests()
     # Consumed before any assert: a failure must not replay the exit marker into

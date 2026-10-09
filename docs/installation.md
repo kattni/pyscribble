@@ -149,6 +149,21 @@ After pulling new code:
 After rebuilding the console wheel, use `-r` instead so the new wheel is
 installed. `-u` and `-r` can be combined.
 
+One more case, which matters if you pull a change to the Java under
+`android/template/` (the small bridge the app uses to reach Android's Bluetooth
+stack). Briefcase renders that template only when it creates the project, so
+neither flag picks the change up. Remove the generated project and let the next
+run create it again:
+
+```console
+rm -rf build/pyscribble/android
+.venv/bin/briefcase run android -d <device serial>
+```
+
+I mention it because the failure mode is quiet: an old project runs the old Java
+against the new Python, and every connect ends in "Couldn't connect" with the
+real reason visible only in `adb logcat -s BleBridge`.
+
 ## Next
 
 [usage.md](usage.md) covers getting the board into pairing mode, what each

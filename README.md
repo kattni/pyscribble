@@ -50,7 +50,17 @@ Leave out `-d` to have Briefcase list the phones connected with USB debugging on
 Briefcase runs the build it already has: after changing the app's code, add `-u`
 so it is updated first, and after rebuilding the wheel, add `-r` so the new wheel
 is installed and the app rebuilt (Briefcase re-reads the requirements only on
-create and update):
+create and update). After a change under `android/template/` (the Java bridge),
+neither flag helps: the template is rendered only when the project is created, so
+remove the project and let the next run create it again; an old project would run
+the old Java against the new Python, and every connect would time out with only
+"the listener failed" in `adb logcat -s BleBridge` to show why:
+
+```console
+rm -rf build/pyscribble/android
+```
+
+The combined form for an updated wheel:
 
 ```console
 .venv/bin/briefcase run android -r -d <device serial>

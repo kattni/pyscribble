@@ -486,6 +486,9 @@ class AndroidConnection:
         whatever it has. Any report that still arrives (none for a link that never
         came up; a disconnect for one that did) stops at the closed guard."""
         self._closed = True
+        # A disconnect() waiting on this attempt's report would wait out the
+        # fallback otherwise: the report stops at the closed guard from here on.
+        _resolve(self._close_future, None)
         if self._transport._connection is self:
             # A newer attempt owns the bridge's GATT once it has replaced this one;
             # that attempt's own clean-up, not this one's, may let it go.
@@ -538,7 +541,10 @@ class AndroidConnection:
                 f"the subscription to {characteristic}",
             )
         except BaseException:
-            self._subscribers.pop(characteristic, None)
+            if self._subscribers.get(characteristic) is on_notify:
+                # Only this request's callback: a cancel while still queued for
+                # the lock registered nothing, and an earlier subscriber stays.
+                del self._subscribers[characteristic]
             raise
 
     async def _operation(
