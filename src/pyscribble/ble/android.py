@@ -450,15 +450,19 @@ class AndroidConnection:
 
     async def _setup(self) -> None:
         self._bonded_at_connect = bool(self._bridge.isBonded(self._address))
-        self._discovery = self._loop.create_future()
+        # Each future is created only once its request is accepted: a refused
+        # request gets no answer, and a future left waiting for one would be
+        # failed by the close with an exception nobody retrieves. The answer
+        # cannot overtake the future: events land on later loop turns.
         if not self._bridge.discoverServices():
             raise BluetoothError("service discovery was refused")
+        self._discovery = self._loop.create_future()
         await self._discovery
         found = {UUID(str(uuid)) for uuid in self._bridge.characteristicUuids()}
         if VERSION_CHARACTERISTIC not in found or TRANSFER_CHARACTERISTIC not in found:
             raise ServiceNotFound("the board does not offer the file transfer service")
-        self._mtu = self._loop.create_future()
         if self._bridge.requestMtu(MTU_REQUEST):
+            self._mtu = self._loop.create_future()
             mtu = await self._mtu
             if mtu is not None:
                 self.max_write_length = min(

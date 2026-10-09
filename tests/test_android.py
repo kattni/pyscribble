@@ -314,20 +314,23 @@ async def test_stop_scan_stops_forwarding():
     assert bridge.calls == [("startScan",), ("stopScan",)]
 
 
-async def test_events_from_another_thread_reach_the_loop():
+async def test_events_from_another_thread_reach_the_loop_on_its_thread():
     # Debug mode makes a plain call_soon from another thread raise, so this test
-    # can only pass through call_soon_threadsafe.
+    # can only pass through call_soon_threadsafe; the thread check pins that the
+    # callback itself runs on the loop's thread, not inline on Android's.
     asyncio.get_running_loop().set_debug(True)
     transport, bridge, _ = make()
     found = []
-    transport.start_scan(found.append)
+    transport.start_scan(
+        lambda device: found.append((device.id, threading.get_ident()))
+    )
     thread = threading.Thread(
         target=bridge.events.scan_result, args=(ADDRESS, "CIRCUITPY5919", -60, [])
     )
     thread.start()
     thread.join()
     await settle()
-    assert [device.id for device in found] == [ADDRESS]
+    assert found == [(ADDRESS, threading.get_ident())]
 
 
 # --- connecting ------------------------------------------------------------------
@@ -405,6 +408,7 @@ async def test_a_refused_mtu_request_keeps_the_minimum_write_length():
         lambda: bridge.events.services_discovered(0),
     )
     assert connection.max_write_length == 20
+    assert connection._mtu is None  # no future waits for an answer never asked for
 
 
 async def test_reconnect_uses_the_remembered_address_without_scanning():
@@ -463,8 +467,7 @@ async def test_a_scan_failure_is_logged(caplog):
     with caplog.at_level("WARNING", logger="pyscribble.ble.android"):
         bridge.events.scan_failed(2)
         await settle()
-    assert "scan failed" in caplog.text
-    assert "2" in caplog.text
+    assert "scan failed: Android error 2" in caplog.text
 
 
 async def test_close_releases_the_bridge():
@@ -640,7 +643,8 @@ async def test_pairing_statuses_are_pairing_failed_without_a_bond(status):
     assert not isinstance(info.value, BondLost)
 
 
-async def test_pairing_statuses_are_bond_lost_with_a_bond():
+@pytest.mark.parametrize("status", [5, 15, 137])
+async def test_pairing_statuses_are_bond_lost_with_a_bond(status):
     transport, bridge, _ = make()
     bridge.bonded.add(ADDRESS)
     connection = await drive(
@@ -652,7 +656,9 @@ async def test_pairing_statuses_are_bond_lost_with_a_bond():
     with pytest.raises(BondLost):
         await drive(
             connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None),
-            lambda: bridge.events.descriptor_written(str(TRANSFER_CHARACTERISTIC), 15),
+            lambda: bridge.events.descriptor_written(
+                str(TRANSFER_CHARACTERISTIC), status
+            ),
         )
 
 
@@ -692,7 +698,9 @@ async def test_a_requested_disconnect_fires_none():
     transport, bridge, connection = await connected()
     events = []
     connection.on_disconnect = events.append
-    await connection.disconnect()  # the fake reports the close on the next turn
+    # The fake reports the close on the next turn; the bound keeps the fallback
+    # that gives up after CONNECT_TIMEOUT from passing this test instead.
+    await asyncio.wait_for(connection.disconnect(), 1)
     assert events == [None]
     assert bridge.calls[-1] == ("disconnect",)
 
@@ -959,3 +967,91 @@ async def test_the_next_operation_stops_waiting_for_a_cancelled_ones_answer(
     assert "cancelled" in caplog.text
     bridge.events.characteristic_read(str(TRANSFER_CHARACTERISTIC), b"x", 0)
     assert await second == b"x"
+
+
+# --- polish: pins for paths the earlier tests left open ----------------------------
+
+
+async def test_a_refused_discovery_fails_the_connect_and_releases_the_link():
+    transport, bridge, _ = make()
+    bridge.refuse.add("discoverServices")
+    with pytest.raises(BluetoothError, match="discovery was refused"):
+        await drive(
+            transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
+            bridge.events.connected,
+        )
+    assert bridge.calls[-1] == ("disconnect",)
+    assert transport._connection._closed
+    # A refusal must leave no future behind: the close would fail it, and asyncio
+    # reports an exception nobody retrieves when the future is collected.
+    assert transport._connection._discovery is None
+
+
+async def test_adapter_off_forgets_the_names_seen_while_scanning():
+    transport, bridge, _ = make()
+    transport.start_scan(lambda device: None)
+    bridge.events.scan_result(ADDRESS, "CIRCUITPY5919", -60, [])
+    await settle()
+    transport.stop_scan()
+    bridge.events.adapter_state_changed(10)
+    bridge.events.adapter_state_changed(12)
+    await settle()
+    connection = await drive(
+        transport.reconnect(ADDRESS, 1),
+        bridge.events.connected,
+        lambda: bridge.events.services_discovered(0),
+        lambda: bridge.events.mtu_changed(247, 0),
+    )
+    assert connection.device.name is None  # every device handed out before is stale
+
+
+async def test_a_late_report_after_an_abandoned_set_up_is_dropped():
+    transport, bridge, _ = make()
+    task = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
+    await settle()
+    bridge.events.connected()
+    await settle()
+    connection = transport._connection
+    events = []
+    connection.on_disconnect = events.append
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await settle()  # the fake's disconnect report for the abandoned link lands now
+    assert events == []  # the guard stops it: nobody owns that link any more
+    assert connection._closed
+
+
+async def test_a_drop_fails_a_pending_write_chunk():
+    transport, bridge, connection = await connected()
+    pending = asyncio.ensure_future(connection.write(TRANSFER_CHARACTERISTIC, b"abc"))
+    await settle()
+    bridge.events.disconnected(8)
+    with pytest.raises(Disconnected):
+        await asyncio.wait_for(pending, 1)
+
+
+async def test_a_drop_fails_a_pending_subscribe():
+    transport, bridge, connection = await connected()
+    pending = asyncio.ensure_future(
+        connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None)
+    )
+    await settle()
+    bridge.events.disconnected(8)
+    with pytest.raises(Disconnected):
+        await asyncio.wait_for(pending, 1)
+    assert TRANSFER_CHARACTERISTIC not in connection._subscribers
+
+
+async def test_a_write_waits_for_a_pending_read():
+    transport, bridge, connection = await connected()
+    read = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
+    write = asyncio.ensure_future(connection.write(TRANSFER_CHARACTERISTIC, b"x"))
+    await settle()
+    assert [call[0] for call in bridge.calls[-1:]] == ["read"]  # the write waits
+    bridge.events.characteristic_read(str(VERSION_CHARACTERISTIC), b"v", 0)
+    await settle()
+    assert bridge.calls[-1] == ("write", str(TRANSFER_CHARACTERISTIC), b"x")
+    bridge.events.characteristic_written(str(TRANSFER_CHARACTERISTIC), 0)
+    assert await read == b"v"
+    await write
