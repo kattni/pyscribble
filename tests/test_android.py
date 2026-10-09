@@ -7,6 +7,7 @@ answer it by firing the listener's events, on the loop or from another thread.
 import asyncio
 import gc
 import threading
+from functools import partial
 
 import pytest
 
@@ -205,9 +206,10 @@ class FakePermissions:
 def make(**kwargs):
     loop = asyncio.get_running_loop()
     bridges = []
+    bridge_class = kwargs.pop("bridge_class", FakeBridge)
 
     def factory(events):
-        bridges.append(FakeBridge(events))
+        bridges.append(bridge_class(events))
         return bridges[-1]
 
     permissions = kwargs.pop("permissions", FakePermissions())
@@ -715,11 +717,12 @@ async def test_a_drop_fires_on_disconnect_once_and_fails_pending_futures():
     connection.on_disconnect = events.append
     pending = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
     await settle()
+    assert bridge.calls[-1] == ("read", str(VERSION_CHARACTERISTIC))
     bridge.events.disconnected(8)
     bridge.events.disconnected(8)
     await settle()
     with pytest.raises(Disconnected):
-        await pending
+        await asyncio.wait_for(pending, 1)
     assert len(events) == 1 and isinstance(events[0], Disconnected)
     with pytest.raises(Disconnected):
         await connection.read(VERSION_CHARACTERISTIC)
@@ -878,7 +881,7 @@ async def test_a_bond_android_drops_mid_link_is_reported_as_lost():
     bridge.events.disconnected(19)  # the board hung up on the stale key
     await settle()
     with pytest.raises(BondLost):
-        await pending
+        await asyncio.wait_for(pending, 1)
     assert len(events) == 1 and isinstance(events[0], BondLost)
 
 
@@ -1098,6 +1101,7 @@ async def test_adapter_off_forgets_the_names_seen_while_scanning():
     bridge.events.scan_result(ADDRESS, "CIRCUITPY5919", -60, [])
     await settle()
     transport.stop_scan()
+    assert transport._names[ADDRESS] == "CIRCUITPY5919"  # remembered until now
     bridge.events.adapter_state_changed(10)
     bridge.events.adapter_state_changed(12)
     await settle()
@@ -1122,7 +1126,9 @@ async def test_a_late_report_after_an_abandoned_set_up_is_dropped():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await settle()  # the fake's disconnect report for the abandoned link lands now
+    assert bridge.calls[-1] == ("disconnect",)
+    bridge.listener.disconnected(bridge.attempt, 0)  # Android's report for the drop
+    await settle()
     assert events == []  # the guard stops it: nobody owns that link any more
     assert connection._closed
 
@@ -1131,6 +1137,7 @@ async def test_a_drop_fails_a_pending_write_chunk():
     transport, bridge, connection = await connected()
     pending = asyncio.ensure_future(connection.write(TRANSFER_CHARACTERISTIC, b"abc"))
     await settle()
+    assert bridge.calls[-1] == ("write", str(TRANSFER_CHARACTERISTIC), b"abc")
     bridge.events.disconnected(8)
     with pytest.raises(Disconnected):
         await asyncio.wait_for(pending, 1)
@@ -1142,6 +1149,7 @@ async def test_a_drop_fails_a_pending_subscribe():
         connection.subscribe(TRANSFER_CHARACTERISTIC, lambda data: None)
     )
     await settle()
+    assert bridge.calls[-1] == ("setNotify", str(TRANSFER_CHARACTERISTIC), True)
     bridge.events.disconnected(8)
     with pytest.raises(Disconnected):
         await asyncio.wait_for(pending, 1)
@@ -1153,13 +1161,13 @@ async def test_a_write_waits_for_a_pending_read():
     read = asyncio.ensure_future(connection.read(VERSION_CHARACTERISTIC))
     write = asyncio.ensure_future(connection.write(TRANSFER_CHARACTERISTIC, b"x"))
     await settle()
-    assert [call[0] for call in bridge.calls[-1:]] == ["read"]  # the write waits
+    assert not [call for call in bridge.calls if call[0] == "write"]  # it waits
     bridge.events.characteristic_read(str(VERSION_CHARACTERISTIC), b"v", 0)
     await settle()
     assert bridge.calls[-1] == ("write", str(TRANSFER_CHARACTERISTIC), b"x")
     bridge.events.characteristic_written(str(TRANSFER_CHARACTERISTIC), 0)
-    assert await read == b"v"
-    await write
+    assert await asyncio.wait_for(read, 1) == b"v"
+    await asyncio.wait_for(write, 1)
 
 
 async def test_abandoning_a_superseded_attempt_leaves_the_new_one_alone():
@@ -1180,3 +1188,50 @@ async def test_abandoning_a_superseded_attempt_leaves_the_new_one_alone():
     bridge.events.mtu_changed(247, 0)
     connection = await asyncio.wait_for(second, 1)
     assert connection._attempt == 2
+
+
+async def test_a_refused_mtu_request_leaves_no_unretrieved_exception_behind():
+    # The symptom the set-up order fixes: a future waiting for an answer never
+    # asked for would be failed by the close, and asyncio reports that at collection.
+    transport, bridge, _ = make()
+    bridge.refuse.add("requestMtu")
+    events = bridge.events
+    connection = await drive(
+        transport.connect(Device(id=ADDRESS, name=None, rssi=0), 1),
+        events.connected,
+        partial(events.services_discovered, 0),
+    )
+    errors = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda loop, context: errors.append(context["message"])
+    )
+    await asyncio.wait_for(connection.disconnect(), 1)
+    del transport, bridge, connection, events  # nothing else holds the link now
+    gc.collect()
+    assert errors == []
+
+
+class EagerBridge(FakeBridge):
+    """Answers each set-up request from another thread before the call returns,
+    as Android may: the answer must still find the future set-up creates next."""
+
+    def _fire(self, deliver, *args):
+        thread = threading.Thread(target=deliver, args=args)
+        thread.start()
+        thread.join()
+
+    def discoverServices(self):
+        accepted = super().discoverServices()
+        self._fire(self.events.services_discovered, 0)
+        return accepted
+
+    def requestMtu(self, mtu):
+        accepted = super().requestMtu(mtu)
+        self._fire(self.events.mtu_changed, 247, 0)
+        return accepted
+
+
+async def test_an_answer_fired_before_the_request_returns_still_lands():
+    transport, bridge, _ = make(bridge_class=EagerBridge)
+    connection = await drive(transport.reconnect(ADDRESS, 1), bridge.events.connected)
+    assert connection.max_write_length == 244
