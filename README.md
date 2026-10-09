@@ -39,11 +39,15 @@ the Java bridge for Bluetooth:
 ```
 
 Leave out `-d` to have Briefcase list the phones connected with USB debugging on.
-After rebuilding the wheel, run with `-r` (`briefcase run android -r -d <device
-serial>`) so the new wheel is installed and the app rebuilt; Briefcase only re-reads
-the requirements on create and update. The hardware tests run on the phone with the
-same board the Mac uses, after the app has been run once, allowed Nearby devices, and
-paired with the board:
+After rebuilding the wheel, add `-r` so the new wheel is installed and the app
+rebuilt (Briefcase re-reads the requirements only on create and update):
+
+```console
+.venv/bin/briefcase run android -r -d <device serial>
+```
+
+The hardware tests run on the phone with the same board the Mac uses, after the app
+has been run once, allowed Nearby devices, and paired with the board:
 
 ```console
 .venv/bin/briefcase run android --test -d <device serial> -- -m hardware --board CIRCUITPY5919

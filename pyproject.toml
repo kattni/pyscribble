@@ -55,6 +55,9 @@ sources = [
 test_sources = [
     "tests",
 ]
+# Briefcase merges `requires` across this table and the platform tables, and Gradle
+# cannot install a source directory, so the console widget is declared per platform:
+# a path for macOS and iOS, its built wheel for Android.
 requires = []
 test_requires = [
     "pytest",
@@ -104,7 +107,9 @@ markers = [
 [tool.ruff]
 line-length = 88
 target-version = "py314"
-extend-exclude = ["build", "dist", "docs"]  # ruff formats Markdown code blocks; the spec and plan stay as written
+# ruff formats Markdown code blocks: the specs and plans stay as written, and the
+# vendored Briefcase template is upstream's to format.
+extend-exclude = ["build", "dist", "docs", "android/template"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "UP", "B", "ASYNC", "C4", "I"]

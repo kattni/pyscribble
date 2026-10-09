@@ -1,11 +1,12 @@
 # Manual checks
 
 The automated suites cover everything a fake board can model. These checks need a
-person, a Mac, and a Circuit Playground Bluefruit. Run them before a release and
-after any change to `ble/`, `session.py`, or the screens.
+person, a Mac or an Android phone, and a Circuit Playground Bluefruit. Run them
+before a release and after any change to `ble/`, `session.py`, or the screens.
 
-Setup: latest CircuitPython on the board, `briefcase dev` on the Mac, the board
-within a metre.
+Setup: latest CircuitPython on the board, the board within a metre, and the app
+running from this checkout: `briefcase dev` on the Mac, or
+`briefcase run android -d <device serial>` on the phone (see the README).
 
 ## Pairing
 
@@ -62,19 +63,22 @@ within a metre.
 ## Android
 
 - [ ] First launch on the phone: Android asks to allow Nearby devices. Deny: the
-      connect screen reads the "allow Bluetooth in Settings" sentence with Retry.
-      Allow it in Settings, Retry: "Looking for boards…" and the board appears.
+      connect screen shows "Allow Bluetooth for PyScribBLE in System Settings." with
+      Retry. Allow Nearby devices in Settings, Retry: "Looking for boards…" and the
+      board appears.
 - [ ] Tap the board: Android's pairing dialog appears; Pair. The files screen appears
       with code.py first. Open code.py, edit, Save: the status reads "Saved" and the
       board reloads.
 - [ ] Press Console after the save: the pane shows the reload banner. The rest of the
       Editing and Console sections apply unchanged.
-- [ ] Turn Bluetooth off in Quick Settings: the connect screen reads "Turn on
-      Bluetooth". Turn it on, Retry: the board reconnects without pairing again.
-- [ ] Make the board forget its bond while the phone keeps it (reset the board, then
-      reset again during the fast blue blink: entering discovery mode erases its
-      bonds). Tap the board: the lost-bond sentence appears. Forget the board in the
-      phone's Bluetooth settings, tap it again, Pair: the files screen returns.
+- [ ] Turn Bluetooth off in Quick Settings: the connect screen shows "Turn on
+      Bluetooth to find your board." Turn it on, Retry: the board reconnects without
+      pairing again.
+- [ ] Make the board forget its bond while the phone keeps it: press reset, then
+      reset again during the fast blue blink (entering pairing mode erases the
+      board's bonds). Tap the board: "This device remembers an old pairing with the
+      board…" appears. Forget the board in the phone's Bluetooth settings, tap it
+      again, Pair: the files screen returns.
 
 ## Dropped connections
 
@@ -89,10 +93,11 @@ within a metre.
       "Turn on Bluetooth to find your board." with Retry. Turn Bluetooth on and tap
       Retry: "Reconnecting to CIRCUITPY…", then the files screen, and the edit is
       still there.
-- [ ] Make the board forget its bond while this Mac keeps it (re-flash CircuitPython,
-      or reset its bonding storage), then tap the board. The screen shows "This
-      device remembers an old pairing with the board…" rather than "Disconnected,
-      changes kept". Forget the board in System Settings, Bluetooth, and pair again.
+- [ ] Make the board forget its bond while this Mac keeps it: press reset, then reset
+      again during the fast blue blink (entering pairing mode erases the board's
+      bonds). Tap the board. The screen shows "This device remembers an old pairing
+      with the board…" rather than "Disconnected, changes kept". Forget the board
+      in System Settings, Bluetooth, and pair again.
 
 ## Launch
 

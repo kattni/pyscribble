@@ -15,7 +15,8 @@ from uuid import UUID
 @dataclass(frozen=True)
 class Device:
     id: str
-    """Platform identifier: the CBPeripheral identifier on Apple platforms."""
+    """Platform identifier: the CBPeripheral identifier on Apple platforms, the
+    Bluetooth address on Android."""
     name: str | None
     rssi: int
     services: frozenset[UUID] = frozenset()

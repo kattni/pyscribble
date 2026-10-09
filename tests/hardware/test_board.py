@@ -1,6 +1,7 @@
 """Opt-in tests against a real CircuitPython board.
 
-Run them with the board bonded to this Mac and nearby:
+Run them with the board bonded to this device (a Mac, or a phone through
+``briefcase run android --test``) and nearby:
 
     pytest -m hardware --board CIRCUITPY -v -s
 
@@ -65,7 +66,7 @@ async def find_board(transport, name: str):
     except TimeoutError:
         pytest.fail(
             f"no board named {name!r} seen within {SCAN_TIMEOUT:.0f} s. "
-            "Is it powered, bonded with this Mac, and nearby?"
+            "Is it powered, bonded with this device, and nearby?"
         )
     finally:
         transport.stop_scan()
