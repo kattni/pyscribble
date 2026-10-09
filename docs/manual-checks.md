@@ -59,6 +59,21 @@ within a metre.
 - [ ] With the pane hidden, let the board print more than a screen of output, then
       press Console: the pane opens scrolled to the newest lines.
 
+## Android
+
+- [ ] First launch on the phone: Android asks to allow Nearby devices. Deny: the
+      connect screen reads the "allow Bluetooth in Settings" sentence with Retry.
+      Allow it in Settings, Retry: "Looking for boards…" and the board appears.
+- [ ] Tap the board: Android's pairing dialog appears; Pair. The files screen appears
+      with code.py first. Open code.py, edit, Save: the status reads "Saved" and the
+      board reloads.
+- [ ] Press Console after the save: the pane shows the reload banner. The rest of the
+      Editing and Console sections apply unchanged.
+- [ ] Turn Bluetooth off in Quick Settings: the connect screen reads "Turn on
+      Bluetooth". Turn it on, Retry: the board reconnects without pairing again.
+- [ ] Forget the board in the phone's Bluetooth settings while connected, then Retry:
+      the lost-bond sentence appears; pair again and the files screen returns.
+
 ## Dropped connections
 
 - [ ] While editing, unplug the board's power for two seconds and plug it back in.

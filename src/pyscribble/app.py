@@ -33,6 +33,10 @@ def default_transport(loop: asyncio.AbstractEventLoop) -> Transport:
         from pyscribble.ble.corebluetooth import CoreBluetoothTransport
 
         return CoreBluetoothTransport(loop)
+    if platform == "android":
+        from pyscribble.ble.android import AndroidTransport
+
+        return AndroidTransport(loop)
     raise RuntimeError(f"PyScribBLE has no Bluetooth transport for {platform} yet")
 
 

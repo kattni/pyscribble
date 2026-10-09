@@ -83,6 +83,9 @@ async def board(board_name, make_transport):
     finally:
         await _remove_scratch(handle)
         await _close_quietly(handle.connection)
+        close = getattr(transport, "close", None)
+        if close is not None:
+            close()  # the Android transport holds a receiver and a GATT per test
 
 
 async def _remove_scratch(handle: Board) -> None:

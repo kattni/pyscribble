@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -27,5 +28,15 @@ def run_tests():
     print(f">>>>>>>>>> EXIT {returncode} <<<<<<<<<<")
 
 
+def main():
+    if hasattr(sys, "getandroidapilevel"):
+        # Briefcase runs this module inside the activity's onCreate. Pytest must
+        # not hold the main thread: Bluetooth scan results and broadcasts are
+        # posted to it and would never arrive. The thread prints the exit marker.
+        threading.Thread(target=run_tests, name="pytest").start()
+    else:
+        run_tests()
+
+
 if __name__ == "__main__":
-    run_tests()
+    main()

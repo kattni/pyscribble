@@ -52,6 +52,12 @@ def make_transport(request):
             from tools.bleak_probe import BleakTransport
 
             return BleakTransport()
+        import toga.platform
+
+        if toga.platform.current_platform == "android":
+            from pyscribble.ble.android import AndroidTransport
+
+            return AndroidTransport(loop)
         from pyscribble.ble.corebluetooth import CoreBluetoothTransport
 
         return CoreBluetoothTransport(loop)

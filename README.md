@@ -27,6 +27,27 @@ uv pip install --group probe   # optional: the bleak-based dev probe
 The first launch asks for Bluetooth permission. To pair a new board, press its
 reset button, and press it again when the light blinks blue quickly.
 
+## Android
+
+The app targets Android 12 and later. The build needs the console widget as a wheel
+and uses the vendored Briefcase template under `android/template/`, which carries
+the Java bridge for Bluetooth:
+
+```console
+(cd packages/toga-console && uv build)
+.venv/bin/briefcase run android -d <device serial>
+```
+
+`adb devices` lists the serial of a phone connected with USB debugging on. After
+rebuilding the wheel, run `.venv/bin/briefcase update android -r` so the new wheel is
+installed; Briefcase only re-reads the requirements on create and update. The
+hardware tests run on the phone with the same board the Mac uses, after the app has
+been run once and allowed Nearby devices:
+
+```console
+.venv/bin/briefcase run android --test -d <device serial> -- -m hardware --board CIRCUITPY5919
+```
+
 ## Test
 
 ```console

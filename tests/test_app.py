@@ -1029,3 +1029,53 @@ async def test_a_notification_sharing_the_drops_turn_lands_before_the_marker(
     assert pane.console.value == "last words\nConnection lost.\nReconnected.\n"
     assert pane.widget.style.display == PACK  # shown survives the reconnect
     assert pane.toggle.text == "Hide console"
+
+
+# --- the platform switch and the phone's test entry -------------------------------
+
+
+def test_default_transport_picks_the_android_transport(monkeypatch):
+    import toga.platform
+
+    from pyscribble.app import default_transport
+    from pyscribble.ble import android
+
+    monkeypatch.setattr(toga.platform, "current_platform", "android")
+    built = []
+    monkeypatch.setattr(
+        android,
+        "_default_bridge_factory",
+        lambda events: built.append(events) or object(),
+    )
+    monkeypatch.setattr(android, "_Permissions", lambda: object())
+    loop = asyncio.new_event_loop()
+    try:
+        transport = default_transport(loop)
+    finally:
+        loop.close()
+    assert isinstance(transport, android.AndroidTransport)
+    assert len(built) == 1
+
+
+def test_the_test_entry_runs_pytest_off_the_main_thread_on_android(monkeypatch):
+    import sys
+    import threading
+
+    from tests import pyscribble as entry
+
+    ran_on = []
+    finished = threading.Event()
+
+    def fake_run_tests():
+        ran_on.append(threading.current_thread())
+        finished.set()
+
+    monkeypatch.setattr(entry, "run_tests", fake_run_tests)
+    monkeypatch.setattr(sys, "getandroidapilevel", lambda: 35, raising=False)
+    entry.main()  # on Android the activity's onCreate is waiting for this to return
+    assert finished.wait(5)
+    assert ran_on[0] is not threading.main_thread()
+    monkeypatch.delattr(sys, "getandroidapilevel")
+    ran_on.clear()
+    entry.main()  # elsewhere pytest runs in place
+    assert ran_on == [threading.main_thread()]
