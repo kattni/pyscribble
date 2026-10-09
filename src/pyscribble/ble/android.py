@@ -123,29 +123,29 @@ def _default_bridge_factory(events: _Events):
         def onScanFailed(self, errorCode):
             events.scan_failed(errorCode)
 
-        def onConnected(self):
-            events.connected()
+        def onConnected(self, attempt):
+            events.connected(attempt)
 
-        def onDisconnected(self, status):
-            events.disconnected(status)
+        def onDisconnected(self, attempt, status):
+            events.disconnected(attempt, status)
 
-        def onServicesDiscovered(self, status):
-            events.services_discovered(status)
+        def onServicesDiscovered(self, attempt, status):
+            events.services_discovered(attempt, status)
 
-        def onCharacteristicRead(self, uuid, value, status):
-            events.characteristic_read(uuid, value, status)
+        def onCharacteristicRead(self, attempt, uuid, value, status):
+            events.characteristic_read(attempt, uuid, value, status)
 
-        def onCharacteristicWrite(self, uuid, status):
-            events.characteristic_written(uuid, status)
+        def onCharacteristicWrite(self, attempt, uuid, status):
+            events.characteristic_written(attempt, uuid, status)
 
-        def onCharacteristicChanged(self, uuid, value):
-            events.characteristic_changed(uuid, value)
+        def onCharacteristicChanged(self, attempt, uuid, value):
+            events.characteristic_changed(attempt, uuid, value)
 
-        def onDescriptorWrite(self, uuid, status):
-            events.descriptor_written(uuid, status)
+        def onDescriptorWrite(self, attempt, uuid, status):
+            events.descriptor_written(attempt, uuid, status)
 
-        def onMtuChanged(self, mtu, status):
-            events.mtu_changed(mtu, status)
+        def onMtuChanged(self, attempt, mtu, status):
+            events.mtu_changed(attempt, mtu, status)
 
         def onAdapterStateChanged(self, state):
             events.adapter_state_changed(state)
@@ -159,7 +159,11 @@ def _default_bridge_factory(events: _Events):
 
 class _Events:
     """The listener's events in Python terms: convert the arguments, then hop onto
-    the loop. Called on Android's threads; touches no transport state itself."""
+    the loop. Called on Android's threads; touches no transport state itself.
+
+    Every GATT event names the connect attempt it belongs to, the number the
+    bridge's ``connect`` returned; the transport drops events about an attempt
+    it has given up on."""
 
     def __init__(self, transport: AndroidTransport):
         self._transport = transport
@@ -180,54 +184,44 @@ class _Events:
     def scan_failed(self, error_code) -> None:
         self._post(self._transport._scan_failed, int(error_code))
 
-    def connected(self) -> None:
-        self._post(self._transport._connection_event, "_connected_now")
+    def _post_connection_event(self, attempt, name: str, *args) -> None:
+        self._post(self._transport._connection_event, int(attempt), name, *args)
 
-    def disconnected(self, status) -> None:
-        self._post(self._transport._connection_event, "_disconnected", int(status))
+    def connected(self, attempt) -> None:
+        self._post_connection_event(attempt, "_connected_now")
 
-    def services_discovered(self, status) -> None:
-        self._post(
-            self._transport._connection_event, "_services_discovered", int(status)
-        )
+    def disconnected(self, attempt, status) -> None:
+        self._post_connection_event(attempt, "_disconnected", int(status))
 
-    def characteristic_read(self, uuid, value, status) -> None:
-        self._post(
-            self._transport._connection_event,
+    def services_discovered(self, attempt, status) -> None:
+        self._post_connection_event(attempt, "_services_discovered", int(status))
+
+    def characteristic_read(self, attempt, uuid, value, status) -> None:
+        self._post_connection_event(
+            attempt,
             "_characteristic_read",
             UUID(str(uuid)),
             _to_bytes(value),
             int(status),
         )
 
-    def characteristic_written(self, uuid, status) -> None:
-        self._post(
-            self._transport._connection_event,
-            "_characteristic_written",
-            UUID(str(uuid)),
-            int(status),
+    def characteristic_written(self, attempt, uuid, status) -> None:
+        self._post_connection_event(
+            attempt, "_characteristic_written", UUID(str(uuid)), int(status)
         )
 
-    def characteristic_changed(self, uuid, value) -> None:
-        self._post(
-            self._transport._connection_event,
-            "_characteristic_changed",
-            UUID(str(uuid)),
-            _to_bytes(value),
+    def characteristic_changed(self, attempt, uuid, value) -> None:
+        self._post_connection_event(
+            attempt, "_characteristic_changed", UUID(str(uuid)), _to_bytes(value)
         )
 
-    def descriptor_written(self, uuid, status) -> None:
-        self._post(
-            self._transport._connection_event,
-            "_descriptor_written",
-            UUID(str(uuid)),
-            int(status),
+    def descriptor_written(self, attempt, uuid, status) -> None:
+        self._post_connection_event(
+            attempt, "_descriptor_written", UUID(str(uuid)), int(status)
         )
 
-    def mtu_changed(self, mtu, status) -> None:
-        self._post(
-            self._transport._connection_event, "_mtu_changed", int(mtu), int(status)
-        )
+    def mtu_changed(self, attempt, mtu, status) -> None:
+        self._post_connection_event(attempt, "_mtu_changed", int(mtu), int(status))
 
     def adapter_state_changed(self, state) -> None:
         self._post(self._transport._adapter_state_changed, int(state))
@@ -279,10 +273,16 @@ class AndroidTransport:
     # --- scanning ---
 
     def start_scan(self, on_found: Callable[[Device], None]) -> None:
+        self._on_found = on_found
+        self._start_bridge_scan()
+
+    def _start_bridge_scan(self) -> None:
         # Unfiltered on purpose: a bonded CircuitPython board advertises its name
         # only, with no service UUIDs, so a service filter would never see it.
-        self._on_found = on_found
-        self._bridge.startScan()
+        if not self._bridge.startScan():
+            # Bluetooth went off since wait_ready: Android has no scanner to offer.
+            # The scan starts when the adapter comes back (_adapter_state_changed).
+            log.warning("scan not started: Bluetooth is off")
 
     def stop_scan(self) -> None:
         self._on_found = None
@@ -307,7 +307,8 @@ class AndroidTransport:
             self, address, Device(id=address, name=self._names.get(address), rssi=0)
         )
         self._connection = connection
-        if not self._bridge.connect(address):
+        attempt = int(self._bridge.connect(address))
+        if not attempt:
             # Android refused outright (the adapter is off or going off): no
             # callback will follow, so do not wait for one.
             connection._closed = True
@@ -315,6 +316,9 @@ class AndroidTransport:
             if not self._bridge.isEnabled():
                 raise BluetoothOff()
             raise ConnectTimeout("Android refused the connection request")
+        # Events are posted to later loop turns, so none can arrive before the
+        # attempt is numbered here.
+        connection._attempt = attempt
         try:
             await asyncio.wait_for(asyncio.shield(connection._connected), timeout)
         except TimeoutError:
@@ -362,17 +366,21 @@ class AndroidTransport:
         """Release the bridge: its scan, its link, and its broadcast receiver."""
         self._bridge.close()
 
-    def _connection_event(self, name: str, *args) -> None:
+    def _connection_event(self, attempt: int, name: str, *args) -> None:
         connection = self._connection
-        if connection is not None:
-            getattr(connection, name)(*args)
+        if connection is None or connection._attempt != attempt:
+            # About an attempt this transport gave up on: the bridge lets a GATT
+            # go before it delivers the event, so one can still be on its way when
+            # the next attempt starts.
+            return
+        getattr(connection, name)(*args)
 
     def _adapter_state_changed(self, state: int) -> None:
         log.info("Bluetooth adapter state is now %d", state)
         if state == _STATE_ON:
             if self._on_found is not None:
                 # Android forgets a scan requested while it was off.
-                self._bridge.startScan()
+                self._start_bridge_scan()
             return
         # Below on, the link and anything pending on it are gone.
         connection = self._connection
@@ -401,6 +409,7 @@ class AndroidConnection:
         self._bridge = transport._bridge
         self._loop = transport._loop
         self._address = address
+        self._attempt = 0  # the number the bridge gave this link's connect
         self.device = device
         self.on_disconnect: Callable[[Exception | None], None] = lambda error: None
         self.max_write_length = _MIN_WRITE_LENGTH

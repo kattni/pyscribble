@@ -36,11 +36,64 @@ GRANTED = 0
 DENIED = -1
 
 
+class FakeEvents:
+    """The listener's events as Android raises them for the bridge's current
+    attempt: every GATT event is stamped with its number, as the Java bridge does."""
+
+    def __init__(self, bridge):
+        self._bridge = bridge
+
+    @property
+    def _listener(self):
+        return self._bridge.listener
+
+    def connected(self):
+        self._bridge.connected = True  # Android's connectedSeen, set before delivery
+        self._listener.connected(self._bridge.attempt)
+
+    def disconnected(self, status):
+        self._bridge.connected = False  # the bridge lets the GATT go before delivery
+        self._listener.disconnected(self._bridge.attempt, status)
+
+    def services_discovered(self, status):
+        self._listener.services_discovered(self._bridge.attempt, status)
+
+    def characteristic_read(self, uuid, value, status):
+        self._listener.characteristic_read(self._bridge.attempt, uuid, value, status)
+
+    def characteristic_written(self, uuid, status):
+        self._listener.characteristic_written(self._bridge.attempt, uuid, status)
+
+    def characteristic_changed(self, uuid, value):
+        self._listener.characteristic_changed(self._bridge.attempt, uuid, value)
+
+    def descriptor_written(self, uuid, status):
+        self._listener.descriptor_written(self._bridge.attempt, uuid, status)
+
+    def mtu_changed(self, mtu, status):
+        self._listener.mtu_changed(self._bridge.attempt, mtu, status)
+
+    # Scan results and broadcasts belong to no attempt.
+
+    def scan_result(self, address, name, rssi, service_uuids):
+        self._listener.scan_result(address, name, rssi, service_uuids)
+
+    def scan_failed(self, error_code):
+        self._listener.scan_failed(error_code)
+
+    def adapter_state_changed(self, state):
+        self._listener.adapter_state_changed(state)
+
+    def bond_state_changed(self, address, state, previous):
+        self._listener.bond_state_changed(address, state, previous)
+
+
 class FakeBridge:
     """Stands in for the Java BleBridge: records calls and answers nothing on its own."""
 
     def __init__(self, events):
-        self.events = events
+        self.listener = events  # the transport's listener, as the Java side sees it
+        self.events = FakeEvents(self)  # fires events for the current attempt
         self.calls: list[tuple] = []
         self.enabled = True
         self.bonded: set[str] = set()
@@ -50,7 +103,8 @@ class FakeBridge:
             str(TX_CHARACTERISTIC),
         ]
         self.refuse: set[str] = set()  # bridge methods that return False
-        self.connected = False
+        self.attempt = 0  # the number connect() gave the current GATT
+        self.connected = False  # Android has reported the link up (connectedSeen)
         self.silent_disconnect = False  # True: never report the disconnect back
 
     def isEnabled(self):
@@ -58,6 +112,7 @@ class FakeBridge:
 
     def startScan(self):
         self.calls.append(("startScan",))
+        return "startScan" not in self.refuse
 
     def stopScan(self):
         self.calls.append(("stopScan",))
@@ -65,16 +120,20 @@ class FakeBridge:
     def connect(self, address):
         self.calls.append(("connect", address))
         if "connect" in self.refuse:
-            return False
-        self.connected = True
-        return True
+            return 0
+        self.attempt += 1
+        self.connected = False
+        return self.attempt
 
     def disconnect(self):
         self.calls.append(("disconnect",))
         was_connected, self.connected = self.connected, False
         if was_connected and not self.silent_disconnect:
-            # Android reports the close on a later turn, as the real bridge does.
-            asyncio.get_running_loop().call_soon(self.events.disconnected, 0)
+            # Android reports the close on a later turn, as the real bridge does;
+            # a connect that never completed gets no report at all.
+            asyncio.get_running_loop().call_soon(
+                self.listener.disconnected, self.attempt, 0
+            )
         return was_connected
 
     def discoverServices(self):
@@ -412,6 +471,41 @@ async def test_close_releases_the_bridge():
     transport, bridge, _ = make()
     transport.close()
     assert bridge.calls == [("close",)]
+
+
+async def test_a_refused_scan_start_is_logged(caplog):
+    transport, bridge, _ = make()
+    bridge.refuse.add("startScan")  # Bluetooth went off: Android has no scanner
+    with caplog.at_level("WARNING", logger="pyscribble.ble.android"):
+        transport.start_scan(lambda device: None)
+    assert "scan not started" in caplog.text
+    assert "Bluetooth is off" in caplog.text
+
+
+async def test_events_from_an_earlier_attempt_are_dropped():
+    transport, bridge, _ = make()
+    first = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
+    await settle()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.ensure_future(transport.reconnect(ADDRESS, 5))
+    await settle()
+    assert bridge.attempt == 2
+    # The first attempt's link came up after all, then dropped: both reports are
+    # still on their way when the second attempt starts, and both carry its number.
+    bridge.listener.connected(1)
+    bridge.listener.disconnected(1, 133)
+    await settle()
+    assert not second.done()
+    assert not transport._connection._connected.done()
+    bridge.events.connected()
+    await settle()
+    bridge.events.services_discovered(0)
+    await settle()
+    bridge.events.mtu_changed(247, 0)
+    connection = await second
+    assert connection._attempt == 2 and not connection._closed
 
 
 # --- from the Task 3 review: cancellation and a null value -----------------------

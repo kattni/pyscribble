@@ -40,6 +40,12 @@ import java.util.UUID;
  * binder threads. The one GATT reference is therefore volatile, read once per
  * method, and swapped or cleared under a lock. Every listener call is caught,
  * because an exception thrown on the main thread would end the app.
+ *
+ * Attempts: each connect() numbers its GATT, and every GATT event carries that
+ * number. A callback decides under the lock whether its GATT is still the
+ * current one and which number it has; the delivery itself happens outside the
+ * lock, so an event can still be in flight when a new attempt starts, and the
+ * number lets Python tell the two apart.
  */
 public class BleBridge {
     private static final String TAG = "BleBridge";
@@ -52,6 +58,7 @@ public class BleBridge {
     private final Object lock = new Object();
     private volatile BluetoothGatt gatt;
     private volatile boolean connectedSeen;
+    private int attempt;  // the number of the GATT in `gatt`; guarded by `lock`
     private boolean closed;
 
     private void deliver(Runnable event) {
@@ -59,6 +66,13 @@ public class BleBridge {
             event.run();
         } catch (Throwable t) {
             Log.e(TAG, "the listener failed", t);
+        }
+    }
+
+    /** The attempt number of a callback's GATT, or 0 when this bridge no longer owns it. */
+    private int attemptOf(BluetoothGatt g) {
+        synchronized (lock) {
+            return g == gatt ? attempt : 0;
         }
     }
 
@@ -101,35 +115,40 @@ public class BleBridge {
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                int id;
                 synchronized (lock) {
                     if (g != gatt) {
-                        return;  // a GATT that connect() replaced, or one not yet published
+                        // A GATT this bridge let go: replaced by connect(), or
+                        // closed by disconnect() or close().
+                        return;
                     }
                     connectedSeen = true;
+                    id = attempt;
                 }
-                deliver(listener::onConnected);
+                deliver(() -> listener.onConnected(id));
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                boolean current;
+                int id;
                 synchronized (lock) {
-                    current = g == gatt;
-                    if (current) {
+                    id = g == gatt ? attempt : 0;
+                    if (id != 0) {
                         gatt = null;
                         connectedSeen = false;
                     }
                 }
                 g.close();  // on every disconnect, so client registrations never leak
-                if (current) {
-                    deliver(() -> listener.onDisconnected(status));
+                if (id != 0) {
+                    deliver(() -> listener.onDisconnected(id, status));
                 }
             }
         }
 
         @Override
         public void onServicesDiscovered(BluetoothGatt g, int status) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
-            deliver(() -> listener.onServicesDiscovered(status));
+            deliver(() -> listener.onServicesDiscovered(id, status));
         }
 
         // Android 12 and 12L (API 31 and 32) call the forms without the value;
@@ -138,69 +157,76 @@ public class BleBridge {
         @Override
         public void onCharacteristicRead(
                 BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
             String uuid = c.getUuid().toString();
             byte[] value = c.getValue();
-            deliver(() -> listener.onCharacteristicRead(uuid, value, status));
+            deliver(() -> listener.onCharacteristicRead(id, uuid, value, status));
         }
 
         @Override
         public void onCharacteristicRead(
                 BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value, int status) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
             String uuid = c.getUuid().toString();
-            deliver(() -> listener.onCharacteristicRead(uuid, value, status));
+            deliver(() -> listener.onCharacteristicRead(id, uuid, value, status));
         }
 
         @Override
         public void onCharacteristicWrite(
                 BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
             String uuid = c.getUuid().toString();
-            deliver(() -> listener.onCharacteristicWrite(uuid, status));
+            deliver(() -> listener.onCharacteristicWrite(id, uuid, status));
         }
 
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
             String uuid = c.getUuid().toString();
             byte[] value = c.getValue();
-            deliver(() -> listener.onCharacteristicChanged(uuid, value));
+            deliver(() -> listener.onCharacteristicChanged(id, uuid, value));
         }
 
         @Override
         public void onCharacteristicChanged(
                 BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
             String uuid = c.getUuid().toString();
-            deliver(() -> listener.onCharacteristicChanged(uuid, value));
+            deliver(() -> listener.onCharacteristicChanged(id, uuid, value));
         }
 
         @Override
         public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
             String uuid = d.getCharacteristic().getUuid().toString();
-            deliver(() -> listener.onDescriptorWrite(uuid, status));
+            deliver(() -> listener.onDescriptorWrite(id, uuid, status));
         }
 
         @Override
         public void onMtuChanged(BluetoothGatt g, int mtu, int status) {
-            if (g != gatt) {
+            int id = attemptOf(g);
+            if (id == 0) {
                 return;
             }
-            deliver(() -> listener.onMtuChanged(mtu, status));
+            deliver(() -> listener.onMtuChanged(id, mtu, status));
         }
     };
 
@@ -242,39 +268,66 @@ public class BleBridge {
         return adapter != null && adapter.isEnabled();
     }
 
-    public void startScan() {
+    /**
+     * Start an unfiltered scan; false when nothing was started: the bridge is
+     * closed, or Bluetooth is off, in which case Android has no scanner to offer
+     * and the adapter-state broadcast says when it is back.
+     */
+    public boolean startScan() {
         synchronized (lock) {
             if (closed) {
-                return;
+                return false;
             }
         }
         BluetoothLeScanner scanner = adapter == null ? null : adapter.getBluetoothLeScanner();
         if (scanner == null) {
-            return;
+            return false;
         }
         ScanSettings settings = new ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build();
-        scanner.startScan(null, settings, scanCallback);
+        try {
+            scanner.startScan(null, settings, scanCallback);
+        } catch (IllegalStateException e) {
+            Log.w(TAG, "starting the scan failed", e);  // the adapter went off meanwhile
+            return false;
+        }
+        return true;
     }
 
     public void stopScan() {
         BluetoothLeScanner scanner = adapter == null ? null : adapter.getBluetoothLeScanner();
-        if (scanner != null) {
+        if (scanner == null) {
+            return;
+        }
+        try {
             scanner.stopScan(scanCallback);
+        } catch (IllegalStateException e) {
+            Log.w(TAG, "stopping the scan failed", e);  // the adapter went off meanwhile
         }
     }
 
-    /** Start connecting; false when Android refuses, in which case no callback follows. */
-    public boolean connect(String address) {
+    /**
+     * Start connecting. Returns the attempt's number, which every event about
+     * this link will carry, or 0 when nothing was started: a null adapter, a
+     * malformed address, a null GATT, or a closed bridge. After 0 no callback
+     * follows. A GATT already open is disconnected and closed first.
+     */
+    public int connect(String address) {
         if (adapter == null) {
-            return false;
+            return 0;
         }
-        BluetoothDevice device = adapter.getRemoteDevice(address);
+        BluetoothDevice device;
+        try {
+            device = adapter.getRemoteDevice(address);
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, "not a Bluetooth address: " + address);
+            return 0;
+        }
         BluetoothGatt previous;
         synchronized (lock) {
             if (closed) {
-                return false;
+                return 0;
             }
             previous = gatt;
             gatt = null;
@@ -288,9 +341,13 @@ public class BleBridge {
         // thread before the field is set waits for it instead of being dropped.
         // Nothing under the lock waits on a callback, so this cannot deadlock.
         synchronized (lock) {
+            if (closed) {
+                return 0;  // close() ran while the previous GATT was being let go
+            }
+            attempt += 1;
             gatt = device.connectGatt(
                 context, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
-            return gatt != null;
+            return gatt == null ? 0 : attempt;
         }
     }
 
