@@ -8,7 +8,7 @@ interface, Briefcase for packaging, and
 
 Version 1 runs on the iPad (an iPhone uses the same build, untried so far), and on
 macOS as the test rig for the shared code; the Android build is in place and
-waiting for its first run on a phone. The design is in `docs/superpowers/specs/`.
+waiting for its first run on a phone.
 
 ## Documentation
 
