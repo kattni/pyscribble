@@ -24,7 +24,7 @@ trap 'rm -rf "$work"' EXIT
 # A clone with tags, so setuptools_scm can name the version.
 git clone --quiet --filter=blob:none https://github.com/beeware/toga.git "$work/toga"
 git -C "$work/toga" checkout --quiet "$TOGA_COMMIT"
-git clone --quiet --filter=blob:none https://github.com/kattni/toga-console.git "$work/toga-console"
+git clone --quiet --filter=blob:none https://github.com/beeware/toga-console.git "$work/toga-console"
 git -C "$work/toga-console" checkout --quiet "$CONSOLE_COMMIT"
 
 rm -rf "$out"

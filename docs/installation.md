@@ -44,7 +44,7 @@ Briefcase from that environment as `.venv/bin/briefcase`.
 
 The third line builds the wheels the app's requirements expect in `dist/toga/`.
 It takes a minute. One is the console widget,
-[toga-console](https://github.com/kattni/toga-console): the pane that shows the
+[toga-console](https://github.com/beeware/toga-console): the pane that shows the
 board's serial output. Android's build refuses a source directory, so every
 platform installs it as a wheel. The rest are Toga. For now the app runs on a
 commit of Toga's main branch, because the fix that lets the console pane hide

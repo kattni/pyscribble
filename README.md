@@ -29,7 +29,7 @@ uv pip install --group probe
 The third line builds wheels into `dist/toga/` for Briefcase: Toga's main branch,
 because the app runs on a pinned Toga commit for the display=none fix until the
 release after 0.5.7 and Briefcase installs only wheels on iOS and macOS, and the
-[toga-console](https://github.com/kattni/toga-console) widget, because Gradle
+[toga-console](https://github.com/beeware/toga-console) widget, because Gradle
 cannot install a source directory. The last line is optional and installs the
 bleak-based dev probe.
 

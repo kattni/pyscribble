@@ -26,7 +26,7 @@ test = [
     "toga-core @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=core",
     "toga-dummy @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=dummy",
     # The console widget, at the commit scripts/build-toga-wheels.sh builds.
-    "toga-console @ git+https://github.com/kattni/toga-console.git@2e9805dcaafeda9d7ff8062746e668f01560fbc2",
+    "toga-console @ git+https://github.com/beeware/toga-console.git@2e9805dcaafeda9d7ff8062746e668f01560fbc2",
 ]
 dev = [
     {include-group = "test"},
