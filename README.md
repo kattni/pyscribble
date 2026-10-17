@@ -22,16 +22,21 @@ waiting for its first run on a phone.
 ```console
 uv venv --python 3.14
 uv pip install --group dev
-uv pip install -e packages/toga-console
 scripts/build-toga-wheels.sh
 uv pip install --group probe
 ```
 
-The third line installs the console widget developed in this repository. The
-fourth builds wheels of Toga's main branch into `dist/toga/`: the app runs on a
-pinned Toga commit for the display=none fix until the release after 0.5.7, and
-Briefcase installs only wheels on iOS and macOS. The last line is optional and
-installs the bleak-based dev probe.
+The third line builds wheels into `dist/toga/` for Briefcase: Toga's main branch,
+because the app runs on a pinned Toga commit for the display=none fix until the
+release after 0.5.7 and Briefcase installs only wheels on iOS and macOS, and the
+[toga-console](https://github.com/kattni/toga-console) widget, because Gradle
+cannot install a source directory. The last line is optional and installs the
+bleak-based dev probe.
+
+To work on toga-console alongside the app, clone it next to this checkout and
+run `uv pip install -e ../toga-console` over the pinned copy; for a Briefcase
+build, `uv build --wheel --out-dir dist/toga ../toga-console` replaces the pinned
+wheel.
 
 ## Run
 
@@ -44,19 +49,17 @@ reset button, and press it again when the light blinks blue quickly.
 
 ## Android
 
-The app targets Android 12 and later. The build needs the console widget as a wheel
-and uses the vendored Briefcase template under `android/template/`, which carries
-the Java bridge for Bluetooth:
+The app targets Android 12 and later. The build uses the vendored Briefcase
+template under `android/template/`, which carries the Java bridge for Bluetooth:
 
 ```console
-(cd packages/toga-console && uv build)
 .venv/bin/briefcase run android -d <device serial>
 ```
 
 Pass `-d` with no serial to be shown the connected phones and pick one; leaving
 `-d` out altogether starts Briefcase's emulator, which has no Bluetooth. Briefcase
 runs the build it already has: after changing the app's code, add `-u` so it is
-updated first, and after rebuilding the wheel, add `-r` so the new wheel is
+updated first, and after rebuilding the wheels, add `-r` so the new wheels are
 installed and the app rebuilt (Briefcase re-reads the requirements only on create
 and update):
 

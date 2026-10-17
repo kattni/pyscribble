@@ -16,7 +16,6 @@ jobs:
         run: |
           uv venv --python 3.14
           uv pip install --group dev
-          uv pip install -e packages/toga-console
       - name: Lint
         run: |
           .venv/bin/ruff check .
@@ -24,4 +23,3 @@ jobs:
       - name: Test
         run: |
           .venv/bin/pytest
-          cd packages/toga-console && ../../.venv/bin/pytest

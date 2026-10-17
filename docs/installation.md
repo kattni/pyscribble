@@ -35,22 +35,22 @@ Clone the repository, then from inside it:
 ```console
 uv venv --python 3.14
 uv pip install --group dev
-uv pip install -e packages/toga-console
 scripts/build-toga-wheels.sh
 ```
 
 The first line makes a virtual environment in `.venv`. The second installs
-Briefcase, Toga, and the test tools. The third installs the console widget
-(the pane that shows the board's serial output, developed in this repository)
-as an editable package, so the Mac test rig and the suite can see it.
-Everything below runs Briefcase from that environment as `.venv/bin/briefcase`.
+Briefcase, Toga, the console widget, and the test tools. Everything below runs
+Briefcase from that environment as `.venv/bin/briefcase`.
 
-The fourth line is temporary. For now the app runs on a commit of Toga's main
-branch, because the fix that lets the console pane hide hasn't been released
-yet. Briefcase only installs prebuilt wheels into an iOS app, so the script
-clones Toga at that commit and builds its wheels into `dist/toga/`, where the
-app's requirements expect them. It takes a minute. Once the next Toga release
-is out, this step goes away.
+The third line builds the wheels the app's requirements expect in `dist/toga/`.
+It takes a minute. One is the console widget,
+[toga-console](https://github.com/kattni/toga-console): the pane that shows the
+board's serial output. Android's build refuses a source directory, so every
+platform installs it as a wheel. The rest are Toga. For now the app runs on a
+commit of Toga's main branch, because the fix that lets the console pane hide
+hasn't been released yet, and Briefcase only installs prebuilt wheels into an
+iOS app. Once the next Toga release is out, the Toga part of this step goes
+away.
 
 ## iPhone and iPad
 
@@ -138,11 +138,9 @@ through it stops to ask you to accept the Android SDK licences, so stay near the
 terminal rather than walking away. After that, each build is a Gradle run of a
 few minutes.
 
-The Android build takes the console widget as a wheel rather than a source
-directory (Gradle refuses the directory), so build the wheel first, then run:
+With the wheels from the setup in `dist/toga/`, run:
 
 ```console
-(cd packages/toga-console && uv build)
 .venv/bin/briefcase run android -d <device serial>
 ```
 
@@ -168,8 +166,8 @@ After pulling new code:
 .venv/bin/briefcase run android -u -d <device serial>
 ```
 
-After rebuilding the console wheel, use `-r` instead so the new wheel is
-installed. `-u` and `-r` can be combined.
+After rebuilding the wheels in `dist/toga/`, use `-r` instead so the new wheels
+are installed. `-u` and `-r` can be combined.
 
 One more case, which matters if you pull a change to the Java under
 `android/template/` (the small bridge the app uses to reach Android's Bluetooth

@@ -25,6 +25,8 @@ test = [
     "travertino @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=travertino",
     "toga-core @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=core",
     "toga-dummy @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=dummy",
+    # The console widget, at the commit scripts/build-toga-wheels.sh builds.
+    "toga-console @ git+https://github.com/kattni/toga-console.git@2e9805dcaafeda9d7ff8062746e668f01560fbc2",
 ]
 dev = [
     {include-group = "test"},
@@ -59,10 +61,12 @@ sources = [
 test_sources = [
     "tests",
 ]
-# Briefcase merges `requires` across this table and the platform tables, and Gradle
-# cannot install a source directory, so the console widget is declared per platform:
-# a path for macOS and iOS, its built wheel for Android.
-requires = []
+# Briefcase merges `requires` across this table and the platform tables. The console
+# widget is a wheel that scripts/build-toga-wheels.sh builds, because Gradle cannot
+# install a source directory.
+requires = [
+    "./dist/toga/toga_console-0.1.0.dev0-py3-none-any.whl",
+]
 test_requires = [
     "pytest",
     "pytest-asyncio",
@@ -73,7 +77,6 @@ permission.bluetooth = "PyScribBLE connects to your CircuitPython board over Blu
 [tool.briefcase.app.pyscribble.macOS]
 universal_build = true
 requires = [
-    "./packages/toga-console",  # the console widget, developed in this repo
     # Toga main's wheels, built by scripts/build-toga-wheels.sh (Briefcase
     # installs only wheels here), until the release after 0.5.7.
     "./dist/toga/travertino-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
@@ -85,7 +88,6 @@ requires = [
 
 [tool.briefcase.app.pyscribble.iOS]
 requires = [
-    "./packages/toga-console",  # the console widget, developed in this repo
     # Toga main's wheels, built by scripts/build-toga-wheels.sh (Briefcase
     # installs only wheels here), until the release after 0.5.7.
     "./dist/toga/travertino-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
@@ -99,7 +101,6 @@ requires = [
 template = "android/template"
 min_os_version = "31"
 requires = [
-    "./packages/toga-console/dist/toga_console-0.1.0.dev0-py3-none-any.whl",
     # Toga main's wheels, built by scripts/build-toga-wheels.sh, until the
     # release after 0.5.7.
     "./dist/toga/travertino-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
@@ -134,4 +135,4 @@ select = ["E", "W", "F", "UP", "B", "ASYNC", "C4", "I"]
 ignore = ["E501", "ASYNC109"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["pyscribble", "toga_console"]
+known-first-party = ["pyscribble"]

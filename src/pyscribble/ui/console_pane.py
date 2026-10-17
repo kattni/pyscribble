@@ -12,11 +12,11 @@ import asyncio
 import toga
 from toga.constants import COLUMN, ROW
 from toga.style.pack import NONE, PACK
+from toga_console import Console, Style
 
 from pyscribble.constants import CONSOLE_FLEX
 from pyscribble.session import BoardSession, SessionState
 from pyscribble.ui import messages
-from toga_console import Console, Style
 
 BOARD_STREAM = "board"
 APP_STREAM = "app"
