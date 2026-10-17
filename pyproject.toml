@@ -19,11 +19,15 @@ homepage = "https://github.com/kattni/pyscribble"
 test = [
     "pytest >= 9",
     "pytest-asyncio >= 1.4",
-    "toga-dummy >= 0.5.7",
+    # Toga main at the commit scripts/build-toga-wheels.sh builds, for the
+    # display=none fix, until the release after 0.5.7. Every Toga package pins
+    # the others to its exact version, so travertino comes from there too.
+    "travertino @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=travertino",
+    "toga-core @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=core",
+    "toga-dummy @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=dummy",
 ]
 dev = [
     {include-group = "test"},
-    "toga-core >= 0.5.7",
     "rubicon-objc >= 0.5.7",
     "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@c1cb8aa",
     "briefcase >= 0.4.5",
@@ -62,7 +66,7 @@ requires = []
 test_requires = [
     "pytest",
     "pytest-asyncio",
-    "toga-dummy",
+    "./dist/toga/toga_dummy-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
 ]
 permission.bluetooth = "PyScribBLE connects to your CircuitPython board over Bluetooth."
 
@@ -70,7 +74,11 @@ permission.bluetooth = "PyScribBLE connects to your CircuitPython board over Blu
 universal_build = true
 requires = [
     "./packages/toga-console",  # the console widget, developed in this repo
-    "toga-cocoa ~= 0.5.7",
+    # Toga main's wheels, built by scripts/build-toga-wheels.sh (Briefcase
+    # installs only wheels here), until the release after 0.5.7.
+    "./dist/toga/travertino-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
+    "./dist/toga/toga_core-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
+    "./dist/toga/toga_cocoa-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
     "std-nslog ~= 2.0.0",
     "rubicon-objc >= 0.5.7",
 ]
@@ -78,7 +86,11 @@ requires = [
 [tool.briefcase.app.pyscribble.iOS]
 requires = [
     "./packages/toga-console",  # the console widget, developed in this repo
-    "toga-iOS ~= 0.5.7",
+    # Toga main's wheels, built by scripts/build-toga-wheels.sh (Briefcase
+    # installs only wheels here), until the release after 0.5.7.
+    "./dist/toga/travertino-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
+    "./dist/toga/toga_core-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
+    "./dist/toga/toga_ios-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
     "std-nslog >= 1.0.0",  # 2.x has no iOS wheels yet
     "rubicon-objc >= 0.5.7",
 ]
@@ -88,7 +100,11 @@ template = "android/template"
 min_os_version = "31"
 requires = [
     "./packages/toga-console/dist/toga_console-0.1.0.dev0-py3-none-any.whl",
-    "toga-android ~= 0.5.7",
+    # Toga main's wheels, built by scripts/build-toga-wheels.sh, until the
+    # release after 0.5.7.
+    "./dist/toga/travertino-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
+    "./dist/toga/toga_core-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
+    "./dist/toga/toga_android-0.5.8.dev35+g9fa72cc33-py3-none-any.whl",
 ]
 base_theme = "Theme.MaterialComponents.Light.DarkActionBar"
 build_gradle_dependencies = [

@@ -91,13 +91,10 @@ and a reconnect, and it starts empty when you connect to a different board.
 When the link drops and comes back, the pane shows "Connection lost." and
 "Reconnected." on their own lines, so a gap in the output is explained.
 
-Output that arrives while the pane is hidden puts a dot on the button
-("Console •") so you know there's something new. **On a phone or tablet the
-pane cannot be hidden yet.** Toga, the toolkit the app is built with, ignores
-the hide on mobile at the moment. I'm working on that fix in Toga itself. Until
-it lands, the pane stays open once shown, and on the iPad it's visible from the
-start. You may also see "Console •" while the pane is already showing, which is
-the same limitation, not a second one.
+The pane starts hidden. Once it's open, the button reads "Hide console", and
+pressing it gives the editor the whole screen again. Output that arrives while
+the pane is hidden puts a dot on the button ("Console •") so you know there's
+something new.
 
 ## Reconnecting
 

@@ -36,6 +36,7 @@ Clone the repository, then from inside it:
 uv venv --python 3.14
 uv pip install --group dev
 uv pip install -e packages/toga-console
+scripts/build-toga-wheels.sh
 ```
 
 The first line makes a virtual environment in `.venv`. The second installs
@@ -43,6 +44,13 @@ Briefcase, Toga, and the test tools. The third installs the console widget
 (the pane that shows the board's serial output, developed in this repository)
 as an editable package, so the Mac test rig and the suite can see it.
 Everything below runs Briefcase from that environment as `.venv/bin/briefcase`.
+
+The fourth line is temporary. For now the app runs on a commit of Toga's main
+branch, because the fix that lets the console pane hide hasn't been released
+yet. Briefcase only installs prebuilt wheels into an iOS app, so the script
+clones Toga at that commit and builds its wheels into `dist/toga/`, where the
+app's requirements expect them. It takes a minute. Once the next Toga release
+is out, this step goes away.
 
 ## iPhone and iPad
 

@@ -23,11 +23,15 @@ waiting for its first run on a phone.
 uv venv --python 3.14
 uv pip install --group dev
 uv pip install -e packages/toga-console
+scripts/build-toga-wheels.sh
 uv pip install --group probe
 ```
 
-The third line installs the console widget developed in this repository; the
-fourth is optional and installs the bleak-based dev probe.
+The third line installs the console widget developed in this repository. The
+fourth builds wheels of Toga's main branch into `dist/toga/`: the app runs on a
+pinned Toga commit for the display=none fix until the release after 0.5.7, and
+Briefcase installs only wheels on iOS and macOS. The last line is optional and
+installs the bleak-based dev probe.
 
 ## Run
 
