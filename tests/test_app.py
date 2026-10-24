@@ -333,6 +333,19 @@ async def test_opening_a_file_shows_the_editor_with_highlighting(make_app, settl
     assert plain(app.editor_screen.status.text) == ""
 
 
+async def test_the_editor_file_name_sits_above_its_buttons(make_app, settled):
+    board, app = await open_code_py(make_app, settled)
+    bar = app.editor_screen.bar
+    assert bar.widget.children == [bar.title, bar.controls]
+    # Nothing between the buttons, so every gap between them is the same.
+    assert bar.controls.children == [
+        app.editor_screen.back,
+        app.console_pane.toggle,
+        app.editor_screen.reload_button,
+        app.editor_screen.save_button,
+    ]
+
+
 async def test_settings_toml_gets_the_toml_language(make_app, settled):
     board, app = make_app()
     await app.start_session()
@@ -845,7 +858,7 @@ async def test_console_pane_is_hidden_until_summoned(make_app, settled):
     pane = app.console_pane
     assert pane.widget.style.display == NONE
     assert pane.toggle.text == "Console"
-    assert pane.toggle in app.editor_screen.bar.widget.children
+    assert pane.toggle in app.editor_screen.bar.controls.children
     assert pane.widget in app.editor_screen.widget.children
     assert pane.console.placeholder == "Nothing from the board yet."
     pane.toggle._impl.simulate_press()

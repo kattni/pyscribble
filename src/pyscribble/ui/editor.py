@@ -30,6 +30,7 @@ class EditorScreen:
             "",
             left=self.back,
             right=[pane.toggle, self.reload_button, self.save_button],
+            title_above=True,
         )
         self.editor = CodeEditor(
             on_change=self.on_change, show_line_numbers=True, flex=EDITOR_FLEX

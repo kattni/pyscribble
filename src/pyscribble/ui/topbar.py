@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import toga
-from toga.constants import ROW
+from toga.constants import COLUMN, ROW
 
 
 class TopBar:
@@ -18,13 +18,26 @@ class TopBar:
         *,
         left: toga.Widget | None = None,
         right: Sequence[toga.Widget] = (),
+        title_above: bool = False,
     ):
-        self.title = toga.Label(title, flex=1, font_weight="bold", margin=(0, 8))
+        """With title_above, the title gets a row of its own over the controls, for a
+        bar whose buttons leave no room for it on a phone."""
         children: list[toga.Widget] = []
         if left is not None:
             children.append(left)
-        children.append(self.title)
+        if title_above:
+            self.title = toga.Label(title, font_weight="bold", margin=(0, 8))
+        else:
+            self.title = toga.Label(title, flex=1, font_weight="bold", margin=(0, 8))
+            children.append(self.title)
         children.extend(right)
-        self.widget = toga.Box(
-            children=children, direction=ROW, align_items="center", margin=8, gap=8
+        self.controls = toga.Box(
+            children=children, direction=ROW, align_items="center", gap=8
         )
+        if title_above:
+            self.widget = toga.Box(
+                children=[self.title, self.controls], direction=COLUMN, margin=8, gap=8
+            )
+        else:
+            self.controls.style.margin = 8
+            self.widget = self.controls

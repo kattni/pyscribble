@@ -51,9 +51,9 @@ back to the connect screen, asking about unsaved changes first if there are any.
 
 ## Editing and saving
 
-The editor shows the file with syntax colouring and line numbers. The top bar
-has Back, the file's name, Console, Reload, and Save, and a status line sits at
-the bottom of the screen. As soon as you change something, the name gets a dot
+The editor shows the file with syntax colouring and line numbers. The file's
+name sits at the top, with Back, Console, Reload, and Save in a row under it,
+and a status line sits at the bottom of the screen. As soon as you change something, the name gets a dot
 after it (code.py •) and the status line reads "Unsaved changes".
 
 Press Save. The status reads "Saving…", then "Saved", and the board reloads
