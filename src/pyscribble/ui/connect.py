@@ -9,6 +9,7 @@ import toga
 from toga.constants import COLUMN
 
 from pyscribble.ble.transport import (
+    BluetoothError,
     BluetoothOff,
     BluetoothUnauthorized,
     Device,
@@ -134,7 +135,7 @@ class ConnectScreen:
             )
             self.render()
         elif event == "error" and isinstance(
-            payload, (DroppedConnection, BluetoothOff, BluetoothUnauthorized)
+            payload, (DroppedConnection, BluetoothError)
         ):
             self.message = messages.describe(payload)
             self.render()

@@ -21,6 +21,7 @@ from pyscribble.ble.transport import (
     PairingFailed,
     ServiceNotFound,
 )
+from pyscribble.constants import PAIRING_TIMEOUT
 from pyscribble.protocol import filetransfer
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
@@ -181,3 +182,30 @@ async def test_an_adapter_that_fails_to_open_is_released():
     with pytest.raises(BluetoothOff):
         await CaeruleaTransport(lambda: backend).wait_ready()
     assert backend.closed
+
+
+async def test_a_subscribe_waits_as_long_as_pairing_may_take(
+    fake_transport, monkeypatch
+):
+    connection = await fake_transport(fake_board()).reconnect(ADDRESS, 1)
+    timeouts = []
+    subscribe = caerulea.Connection.subscribe
+
+    def spy(self, characteristic, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return subscribe(self, characteristic, **kwargs)
+
+    monkeypatch.setattr(caerulea.Connection, "subscribe", spy)
+    await connection.subscribe(filetransfer.TRANSFER_CHARACTERISTIC, lambda data: None)
+    assert timeouts == [PAIRING_TIMEOUT]
+
+
+async def test_a_scan_ended_by_bluetooth_turning_off_is_reported():
+    backend = FakeBackend([fake_board()])
+    transport = CaeruleaTransport(lambda: backend)
+    found, errors = asyncio.Queue(), asyncio.Queue()
+    transport.start_scan(found.put_nowait, errors.put_nowait)
+    await asyncio.wait_for(found.get(), 1)  # the scan is running
+    backend.emit_scan_error(caerulea.AdapterUnavailable("Bluetooth was turned off"))
+    assert isinstance(await asyncio.wait_for(errors.get(), 1), BluetoothOff)
+    await transport.close()

@@ -191,7 +191,7 @@ class BoardSession:
         self._scanning = True
         self._set_state(SessionState.SCANNING)
         self._emit("boards_changed", self.boards)
-        self.transport.start_scan(self._on_found)
+        self.transport.start_scan(self._on_found, self._on_scan_failed)
 
     def stop_scanning(self) -> None:
         self._stop_scan()
@@ -202,6 +202,17 @@ class BoardSession:
         if self._scanning:
             self._scanning = False
             self.transport.stop_scan()
+
+    def _on_scan_failed(self, error: BluetoothError) -> None:
+        """The scan ended on its own, as when Bluetooth is turned off. It doesn't
+        resume, so the connect screen's Retry starts the session over."""
+        if not self._scanning:
+            return  # a failure after the scan stopped
+        log.warning("scanning stopped: %s", error)
+        self._scanning = False
+        self.last_error = error
+        self._set_state(SessionState.DISCONNECTED)
+        self._emit("error", error)
 
     def _is_board(self, device: Device) -> bool:
         """A CircuitPython board advertises the file transfer service only while it

@@ -58,6 +58,7 @@ class Disconnected(BluetoothError):
 NotifyCallback = Callable[[bytes], None]
 DisconnectCallback = Callable[[Exception | None], None]
 FoundCallback = Callable[[Device], None]
+ScanErrorCallback = Callable[[BluetoothError], None]
 
 
 class Connection(Protocol):
@@ -84,8 +85,12 @@ class Transport(Protocol):
         """Return once Bluetooth is on and authorized; raise BluetoothOff or BluetoothUnauthorized."""
         ...
 
-    def start_scan(self, on_found: FoundCallback) -> None:
-        """Report every advertising device; the caller decides which are boards."""
+    def start_scan(
+        self, on_found: FoundCallback, on_error: ScanErrorCallback | None = None
+    ) -> None:
+        """Report every advertising device; the caller decides which are boards.
+        If the scan ends on its own, as when Bluetooth is turned off, call
+        ``on_error`` with why."""
         ...
 
     def stop_scan(self) -> None: ...

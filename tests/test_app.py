@@ -119,6 +119,22 @@ async def test_bluetooth_off_replaces_the_list_with_one_sentence(make_app, settl
     assert app.session.state is SessionState.SCANNING
 
 
+async def test_bluetooth_turned_off_while_scanning_shows_the_sentence_with_retry(
+    make_app, settled
+):
+    from pyscribble.ble.transport import BluetoothOff
+
+    board, app = make_app()
+    await app.start_session()
+    await settled()
+    assert app.session.state is SessionState.SCANNING
+    board.bluetooth_state = "off"
+    app.session.transport.on_scan_error(BluetoothOff())
+    await settled()
+    assert plain(app.connect_screen.status.text) == messages.BLUETOOTH_OFF
+    assert app.connect_screen.retry in app.connect_screen.body.children
+
+
 async def test_bluetooth_unauthorized_sentence(make_app):
     board, app = make_app(bluetooth_state="unauthorized")
     await app.start_session()

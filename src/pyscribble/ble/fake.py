@@ -14,6 +14,7 @@ from collections.abc import Callable
 from uuid import UUID
 
 from pyscribble.ble.transport import (
+    BluetoothError,
     BluetoothOff,
     BluetoothUnauthorized,
     ConnectTimeout,
@@ -236,15 +237,24 @@ class FakeTransport:
         self.scanning = False
         self.scan_count = 0
         self.connect_count = 0
+        #: The latest scan's error callback, for tests to end the scan with.
+        self.on_scan_error: Callable[[BluetoothError], None] | None = None
 
     async def wait_ready(self) -> None:
         self._check_power()
 
-    def start_scan(self, on_found: Callable[[Device], None]) -> None:
+    def start_scan(
+        self,
+        on_found: Callable[[Device], None],
+        on_error: Callable[[BluetoothError], None] | None = None,
+    ) -> None:
         self.scanning = True
         self.scan_count += 1
+        self.on_scan_error = on_error
         if self.board.bluetooth_state != "on":
-            return  # CoreBluetooth discards a scan requested while it is off
+            if on_error is not None:  # the real transport can't scan either
+                asyncio.get_running_loop().call_soon(on_error, BluetoothOff())
+            return
         if self.board.advertises:
             services = (
                 frozenset({SERVICE_UUID})

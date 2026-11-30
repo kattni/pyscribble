@@ -28,8 +28,10 @@ from pyscribble.ble.transport import (
     FoundCallback,
     NotifyCallback,
     PairingFailed,
+    ScanErrorCallback,
     ServiceNotFound,
 )
+from pyscribble.constants import PAIRING_TIMEOUT
 from pyscribble.protocol import filetransfer, serial
 
 log = logging.getLogger(__name__)
@@ -122,16 +124,22 @@ class CaeruleaTransport:
 
     # --- scanning ---
 
-    def start_scan(self, on_found: FoundCallback) -> None:
+    def start_scan(
+        self, on_found: FoundCallback, on_error: ScanErrorCallback | None = None
+    ) -> None:
         self.stop_scan()
-        self._scan_task = asyncio.get_running_loop().create_task(self._scan(on_found))
+        self._scan_task = asyncio.get_running_loop().create_task(
+            self._scan(on_found, on_error)
+        )
 
     def stop_scan(self) -> None:
         task, self._scan_task = self._scan_task, None
         if task is not None:
             task.cancel()
 
-    async def _scan(self, on_found: FoundCallback) -> None:
+    async def _scan(
+        self, on_found: FoundCallback, on_error: ScanErrorCallback | None
+    ) -> None:
         try:
             central = await self._ready_central()
             # Unfiltered on purpose: a bonded CircuitPython board advertises its
@@ -144,7 +152,12 @@ class CaeruleaTransport:
                     except Exception:
                         log.exception("a scan result handler failed")
         except (caerulea.BluetoothError, BluetoothError) as exc:
+            # Turning Bluetooth off ends the scan, and it doesn't resume.
             log.warning("scanning stopped: %s", exc)
+            if on_error is not None:
+                if isinstance(exc, caerulea.BluetoothError):
+                    exc = _translate(exc)
+                on_error(exc)
 
     def _device(self, advertisement: caerulea.Advertisement) -> Device:
         identifier = advertisement.identifier
@@ -232,12 +245,11 @@ class CaeruleaConnection:
     async def subscribe(self, characteristic: UUID, on_notify: NotifyCallback) -> None:
         # Pairing: the transfer characteristic is encrypted, so on a first
         # connection this is where the system shows its pairing prompt.
+        # The user gets as long to accept it as the session's pairing step.
         try:
-            subscription = self._link.subscribe(characteristic)
+            subscription = self._link.subscribe(characteristic, timeout=PAIRING_TIMEOUT)
             await subscription.__aenter__()
         except TimeoutError:
-            # caerulea gives a subscribe 10 s, which is all the time the user has
-            # to accept that prompt.
             raise PairingFailed("no answer to the pairing request in time") from None
         except caerulea.BluetoothError as exc:
             raise self._failure(exc) from exc

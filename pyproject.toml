@@ -10,9 +10,9 @@ authors = [{name = "Kattni", email = "hello@kattni.com"}]
 dependencies = [
     # Pinned to a commit until the package is on PyPI.
     "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@c1cb8aa",
-    # The Bluetooth backends. Pinned to a commit for BondLost, until the release
-    # after 0.1.0.
-    "caerulea @ git+https://github.com/kattni/caerulea.git@6f375e2a315630277e3b98e721fd142c5f5179b1",
+    # The Bluetooth backends. Pinned to a commit for BondLost, subscribe(timeout=)
+    # and scans that end when Bluetooth turns off, until the release after 0.1.0.
+    "caerulea @ git+https://github.com/kattni/caerulea.git@af38a3695c22421cb8b2ac07b23f7c333265731a",
 ]
 
 [project.urls]
@@ -31,7 +31,7 @@ test = [
     # The console widget, at the commit scripts/build-toga-wheels.sh builds.
     "toga-console @ git+https://github.com/beeware/toga-console.git@2e9805dcaafeda9d7ff8062746e668f01560fbc2",
     # The Bluetooth backends, at the commit the project's dependencies pin.
-    "caerulea @ git+https://github.com/kattni/caerulea.git@6f375e2a315630277e3b98e721fd142c5f5179b1",
+    "caerulea @ git+https://github.com/kattni/caerulea.git@af38a3695c22421cb8b2ac07b23f7c333265731a",
 ]
 dev = [
     {include-group = "test"},
