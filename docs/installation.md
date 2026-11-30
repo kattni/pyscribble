@@ -118,8 +118,12 @@ After pulling new code, sync it into the Xcode project and run again from Xcode:
 .venv/bin/briefcase open iOS
 ```
 
-If the console widget changed, add `-r` to the update so its package is
-reinstalled: `.venv/bin/briefcase update iOS -r`.
+A plain update copies the app's code but doesn't touch its requirements. If those
+changed, add `-r` so they're reinstalled: `.venv/bin/briefcase update iOS -r`.
+That means a new pin in `pyproject.toml`, such as caerulea's or toga-code-editor's,
+or new wheels in `dist/toga/`, such as a rebuilt console widget. A project created
+before the app moved to the caerulea Bluetooth library needs `-r` once too, because
+without it the project doesn't have caerulea at all.
 
 ## Android
 

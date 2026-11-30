@@ -49,6 +49,31 @@ and tests; Briefcase builds still install the commit `pyproject.toml` pins.
 The first launch asks for Bluetooth permission. To pair a new board, press its
 reset button, and press it again when the light blinks blue quickly.
 
+## iOS
+
+Briefcase generates the Xcode project, and Xcode puts the app on the iPad or
+iPhone. Signing, Developer Mode, and the bundle identifier for a first install are
+in [docs/installation.md](docs/installation.md).
+
+```console
+.venv/bin/briefcase create iOS
+.venv/bin/briefcase open iOS
+```
+
+In Xcode, pick the device as the run destination and press Run. After changing the
+app's code, `update` copies it into the project. A plain update leaves the
+installed packages alone, so add `-r` after a requirement changes or the wheels are
+rebuilt. A project created before the move to caerulea needs `-r` once, because it
+has no caerulea:
+
+```console
+.venv/bin/briefcase update iOS -r
+.venv/bin/briefcase open iOS
+```
+
+Briefcase runs iOS apps only in the simulator, which has no Bluetooth, so the
+hardware tests run on the Mac and the Android phone instead.
+
 ## Android
 
 The app targets Android 12 and later:
