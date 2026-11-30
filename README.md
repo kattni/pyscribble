@@ -63,8 +63,7 @@ in [docs/installation.md](docs/installation.md).
 In Xcode, pick the device as the run destination and press Run. After changing the
 app's code, `update` copies it into the project. A plain update leaves the
 installed packages alone, so add `-r` after a requirement changes or the wheels are
-rebuilt. A project created before the move to caerulea needs `-r` once, because it
-has no caerulea:
+rebuilt:
 
 ```console
 .venv/bin/briefcase update iOS -r
@@ -96,8 +95,7 @@ and update):
 After a change to the Android settings in `pyproject.toml`, such as
 `build_gradle_extra_content`, neither flag helps: Briefcase renders them only when
 it creates the project, so remove the project and let the next run create it
-again. A project created before the move to caerulea needs this once too, since it
-lacks the Java classes caerulea's Bluetooth callbacks need:
+again:
 
 ```console
 rm -rf build/pyscribble/android

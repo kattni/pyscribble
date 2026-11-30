@@ -121,9 +121,7 @@ After pulling new code, sync it into the Xcode project and run again from Xcode:
 A plain update copies the app's code but doesn't touch its requirements. If those
 changed, add `-r` so they're reinstalled: `.venv/bin/briefcase update iOS -r`.
 That means a new pin in `pyproject.toml`, such as caerulea's or toga-code-editor's,
-or new wheels in `dist/toga/`, such as a rebuilt console widget. A project created
-before the app moved to the caerulea Bluetooth library needs `-r` once too, because
-without it the project doesn't have caerulea at all.
+or new wheels in `dist/toga/`, such as a rebuilt console widget.
 
 ## Android
 
@@ -183,9 +181,6 @@ generated project and let the next run create it again:
 rm -rf build/pyscribble/android
 .venv/bin/briefcase run android -d <device serial>
 ```
-
-A project created before the app moved to the caerulea Bluetooth library needs
-this once too.
 
 ## Next
 
