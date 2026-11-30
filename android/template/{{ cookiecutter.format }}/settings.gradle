@@ -1,2 +1,0 @@
-include ':app'
-rootProject.name='{{ cookiecutter.safe_formal_name|escape_gradle }}'

@@ -10,6 +10,9 @@ authors = [{name = "Kattni", email = "hello@kattni.com"}]
 dependencies = [
     # Pinned to a commit until the package is on PyPI.
     "toga-code-editor @ git+https://github.com/kattni/toga-code-editor.git@c1cb8aa",
+    # The Bluetooth backends. Pinned to a commit for BondLost, until the release
+    # after 0.1.0.
+    "caerulea @ git+https://github.com/kattni/caerulea.git@6f375e2a315630277e3b98e721fd142c5f5179b1",
 ]
 
 [project.urls]
@@ -27,6 +30,8 @@ test = [
     "toga-dummy @ git+https://github.com/beeware/toga.git@9fa72cc33d7618d39bd1845db26815e4511a4970#subdirectory=dummy",
     # The console widget, at the commit scripts/build-toga-wheels.sh builds.
     "toga-console @ git+https://github.com/beeware/toga-console.git@2e9805dcaafeda9d7ff8062746e668f01560fbc2",
+    # The Bluetooth backends, at the commit the project's dependencies pin.
+    "caerulea @ git+https://github.com/kattni/caerulea.git@6f375e2a315630277e3b98e721fd142c5f5179b1",
 ]
 dev = [
     {include-group = "test"},
@@ -98,7 +103,6 @@ requires = [
 ]
 
 [tool.briefcase.app.pyscribble.android]
-template = "android/template"
 min_os_version = "31"
 requires = [
     # Toga main's wheels, built by scripts/build-toga-wheels.sh, until the
@@ -113,6 +117,11 @@ build_gradle_dependencies = [
     # Toga's DetailedList, which the connect screen uses.
     "androidx.swiperefreshlayout:swiperefreshlayout:1.1.0",
 ]
+# caerulea's Bluetooth callbacks subclass abstract Java classes, which Chaquopy
+# generates at build time.
+build_gradle_extra_content = """
+chaquopy.defaultConfig.staticProxy("caerulea.backends.android_proxies")
+"""
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -126,9 +135,8 @@ markers = [
 [tool.ruff]
 line-length = 88
 target-version = "py314"
-# ruff formats Markdown code blocks: the specs and plans stay as written, and the
-# vendored Briefcase template is upstream's to format.
-extend-exclude = ["build", "dist", "docs", "android/template"]
+# ruff formats Markdown code blocks: the specs and plans stay as written.
+extend-exclude = ["build", "dist", "docs"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "UP", "B", "ASYNC", "C4", "I"]

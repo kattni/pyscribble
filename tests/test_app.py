@@ -1045,30 +1045,7 @@ async def test_a_notification_sharing_the_drops_turn_lands_before_the_marker(
     assert pane.toggle.text == "Hide console"
 
 
-# --- the platform switch and the phone's test entry -------------------------------
-
-
-def test_default_transport_picks_the_android_transport(monkeypatch):
-    import toga.platform
-
-    from pyscribble.app import default_transport
-    from pyscribble.ble import android
-
-    monkeypatch.setattr(toga.platform, "current_platform", "android")
-    built = []
-    monkeypatch.setattr(
-        android,
-        "_default_bridge_factory",
-        lambda events: built.append(events) or object(),
-    )
-    monkeypatch.setattr(android, "_Permissions", lambda: object())
-    loop = asyncio.new_event_loop()
-    try:
-        transport = default_transport(loop)
-    finally:
-        loop.close()
-    assert isinstance(transport, android.AndroidTransport)
-    assert len(built) == 1
+# --- the phone's test entry -------------------------------------------------------
 
 
 def test_the_test_entry_runs_pytest_off_the_main_thread_on_android(monkeypatch):

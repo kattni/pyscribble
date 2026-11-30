@@ -102,9 +102,9 @@ async def board(board_name, make_transport):
             await _close_quietly(handle.connection)
         close = getattr(transport, "close", None)
         if close is not None:
-            # The Android transport holds a receiver and a GATT per test; release
-            # them whether or not set-up got as far as a link.
-            close()
+            # Each test opens its own Bluetooth adapter; release it whether or
+            # not set-up got as far as a link.
+            await close()
 
 
 async def _remove_scratch(handle: Board) -> None:

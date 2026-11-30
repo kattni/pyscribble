@@ -3,8 +3,9 @@
 A mobile Bluetooth CircuitPython editor. PyScribBLE connects to a CircuitPython
 board over Bluetooth Low Energy, lists the Python files on it, and lets you edit
 and save them with syntax highlighting. It is built with BeeWare: Toga for the
-interface, Briefcase for packaging, and
-[toga-code-editor](https://github.com/kattni/toga-code-editor) for the editor.
+interface, Briefcase for packaging,
+[toga-code-editor](https://github.com/kattni/toga-code-editor) for the editor, and
+[caerulea](https://github.com/kattni/caerulea) for Bluetooth.
 
 Version 1 runs on the iPad (an iPhone uses the same build, untried so far), and on
 macOS as the test rig for the shared code; the Android build is in place and
@@ -36,7 +37,8 @@ bleak-based dev probe.
 To work on toga-console alongside the app, clone it next to this checkout and
 run `uv pip install -e ../toga-console` over the pinned copy; for a Briefcase
 build, `uv build --wheel --out-dir dist/toga ../toga-console` replaces the pinned
-wheel.
+wheel. For caerulea, `uv pip install -e ../caerulea` does the same for development
+and tests; Briefcase builds still install the commit `pyproject.toml` pins.
 
 ## Run
 
@@ -49,8 +51,7 @@ reset button, and press it again when the light blinks blue quickly.
 
 ## Android
 
-The app targets Android 12 and later. The build uses the vendored Briefcase
-template under `android/template/`, which carries the Java bridge for Bluetooth:
+The app targets Android 12 and later:
 
 ```console
 .venv/bin/briefcase run android -d <device serial>
@@ -67,11 +68,11 @@ and update):
 .venv/bin/briefcase run android -r -d <device serial>
 ```
 
-After a change under `android/template/` (the Java bridge), neither flag helps:
-the template is rendered only when the project is created, so remove the project
-and let the next run create it again. An old project would run the old Java
-against the new Python, and every connect would time out, with only a "the
-listener failed" line from BleBridge in the log Briefcase streams to show why:
+After a change to the Android settings in `pyproject.toml`, such as
+`build_gradle_extra_content`, neither flag helps: Briefcase renders them only when
+it creates the project, so remove the project and let the next run create it
+again. A project created before the move to caerulea needs this once too, since it
+lacks the Java classes caerulea's Bluetooth callbacks need:
 
 ```console
 rm -rf build/pyscribble/android

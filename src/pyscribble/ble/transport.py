@@ -93,5 +93,6 @@ class Transport(Protocol):
     async def connect(self, device: Device, timeout: float) -> Connection: ...
 
     async def reconnect(self, device_id: str, timeout: float) -> Connection:
-        """Connect to a remembered board by identifier, without scanning."""
+        """Connect to a remembered board by identifier. If the OS doesn't know the
+        board yet, the transport may scan for it, within ``timeout``."""
         ...

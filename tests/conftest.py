@@ -22,8 +22,8 @@ def pytest_addoption(parser):
     parser.addoption(
         "--transport",
         action="store",
-        default="corebluetooth",
-        choices=["corebluetooth", "bleak"],
+        default="caerulea",
+        choices=["caerulea", "bleak"],
         help="which transport the hardware tests drive (bleak is the dev-only probe)",
     )
 
@@ -52,15 +52,9 @@ def make_transport(request):
             from tools.bleak_probe import BleakTransport
 
             return BleakTransport()
-        import toga.platform
+        from pyscribble.ble.caerulea_transport import CaeruleaTransport
 
-        if toga.platform.current_platform == "android":
-            from pyscribble.ble.android import AndroidTransport
-
-            return AndroidTransport(loop)
-        from pyscribble.ble.corebluetooth import CoreBluetoothTransport
-
-        return CoreBluetoothTransport(loop)
+        return CaeruleaTransport()
 
     return factory
 

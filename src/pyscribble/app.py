@@ -9,7 +9,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import toga
-import toga.platform
 
 from pyscribble.ble.transport import BluetoothError, Transport
 from pyscribble.constants import WINDOW_SIZE
@@ -27,17 +26,10 @@ TransportFactory = Callable[[asyncio.AbstractEventLoop], Transport]
 
 
 def default_transport(loop: asyncio.AbstractEventLoop) -> Transport:
-    """The one place that knows which platform this is."""
-    platform = toga.platform.current_platform
-    if platform in {"macOS", "iOS"}:
-        from pyscribble.ble.corebluetooth import CoreBluetoothTransport
+    """The Bluetooth transport. caerulea picks the backend for the platform."""
+    from pyscribble.ble.caerulea_transport import CaeruleaTransport
 
-        return CoreBluetoothTransport(loop)
-    if platform == "android":
-        from pyscribble.ble.android import AndroidTransport
-
-        return AndroidTransport(loop)
-    raise RuntimeError(f"PyScribBLE has no Bluetooth transport for {platform} yet")
+    return CaeruleaTransport()
 
 
 def configure_logging(logs_path: Path) -> None:
@@ -54,6 +46,10 @@ def configure_logging(logs_path: Path) -> None:
     package_logger = logging.getLogger("pyscribble")
     package_logger.setLevel(logging.DEBUG)
     package_logger.addHandler(handler)
+    # caerulea logs dropped links and why; at DEBUG it logs every notification.
+    bluetooth_logger = logging.getLogger("caerulea")
+    bluetooth_logger.setLevel(logging.INFO)
+    bluetooth_logger.addHandler(handler)
 
 
 class PyScribBLE(toga.App):
